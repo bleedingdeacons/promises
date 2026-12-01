@@ -152,10 +152,18 @@ promises.php                  bootstrap, kill switch, autoloader
     ├── Mcp/                  JSON-RPC envelope, dispatch, tool registry
     ├── Tools/                one class per tool
     ├── Support/              domain objects → tool output (masking)
-    ├── Auth/                 Argon2id key issue and verify
+    ├── Auth/                 the API key (Warden's SingleKey, "prm_")
     ├── Settings/             the single option row
     └── Admin/                Promises → Settings
 ```
+
+The API key comes from the suite's **Warden** library (`bleedingdeacons/warden`,
+shipped in `vendor/`): `Settings` implements Warden's `SingleKeyStorage` over
+the same three fields the key always used, the settings screen's key panel is
+`SingleKeyAdminSection`, and every route's `permission_callback` goes through
+`OncePerRequest` — WordPress calls that callback again from
+`rest_send_allow_header()`, once per handler, so without it each request was
+authenticated three times.
 
 Promises has no container of its own — it registers into Unity's on
 `unity/register_services` and resolves everything lazily, so plugin load order

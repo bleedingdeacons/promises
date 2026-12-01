@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Promises\Tests\Http;
 
 use BleedingDeacons\WpMocks\WpState;
-use Promises\Auth\ApiKeyManager;
+use Promises\Auth\ApiKey;
 use Promises\Http\McpController;
 use Promises\Mcp\JsonRpc;
 use Promises\Mcp\Server;
 use Promises\Mcp\ToolRegistry;
 use Promises\Settings\Settings;
+use Warden\KeyFormat;
+use Warden\SingleKey\SingleKey;
+use Warden\SingleKey\SingleKeyStorage;
 use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -28,7 +31,7 @@ function mcpController(): McpController
 
     return new McpController(
         new Server($registry),
-        new ApiKeyManager(new Settings()),
+        ApiKey::forSettings(new Settings()),
         $registry
     );
 }
@@ -39,19 +42,16 @@ function mcpController(): McpController
 function authorisedMcpRequest(string $body = '', string $header = 'authorization'): WP_REST_Request
 {
     static $key = '';
-
-    $manager = new ApiKeyManager(new Settings());
+    static $hash = '';
 
     if ($key === '') {
-        $key = $manager->generate();
+        $settings = new Settings();
+        $key = ApiKey::forSettings($settings)->generate();
+        $hash = $settings->keyHash();
     } else {
         // Re-seed the option row WpState::reset() just cleared, without
         // paying for another hash.
-        (new Settings())->save([
-            'api_key_hash' => $manager->hash($key),
-            'api_key_prefix' => substr($key, 0, 12),
-            'api_key_created_at' => '2026-08-15 00:00:00',
-        ]);
+        (new Settings())->storeKey($hash, substr($key, 0, 12), '2026-08-15 00:00:00');
     }
 
     $value = $header === 'authorization' ? 'Bearer ' . $key : $key;
@@ -114,7 +114,103 @@ describe('authentication', function () {
             ->and($malformed->get_error_message())->toBe($absent->get_error_message())
             ->and($wrong->get_error_message())->toBe($absent->get_error_message());
     });
+
+    // WordPress calls the permission_callback again from
+    // rest_send_allow_header(), once per handler on the route, with the same
+    // request. /mcp has two handlers, so a request was checked three times.
+    it('checks a key once per request however often WordPress asks', function () {
+        $storage = new CountingKeyStorage();
+        $registry = new ToolRegistry();
+        $controller = new McpController(new Server($registry), new SingleKey($storage, new KeyFormat('prm_')), $registry);
+
+        $request = new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer prm_' . str_repeat('0', 64)]);
+        $results = [$controller->authenticate($request), $controller->authenticate($request), $controller->authenticate($request)];
+
+        expect($results)->each->toBeInstanceOf(WP_Error::class)
+            ->and($storage->reads)->toBe(1);
+    });
+
+    it('checks a different request afresh', function () {
+        $controller = mcpController();
+
+        expect($controller->authenticate(new WP_REST_Request([], '/mcp')))->toBeInstanceOf(WP_Error::class)
+            ->and($controller->authenticate(authorisedMcpRequest()))->toBeTrue();
+    });
+
+    it('still accepts a key issued before Warden', function () {
+        // What Promises' own ApiKeyManager stored: same format, same hash
+        // parameters, same three fields.
+        $legacy = 'prm_' . str_repeat('cd', 32);
+        (new Settings())->save([
+            'api_key_hash' => password_hash($legacy, PASSWORD_ARGON2ID, ['memory_cost' => 65536, 'time_cost' => 4, 'threads' => 1]),
+            'api_key_prefix' => substr($legacy, 0, 12),
+            'api_key_created_at' => '2026-08-15 00:00:00',
+        ]);
+
+        $request = new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer ' . $legacy]);
+
+        expect(mcpController()->authenticate($request))->toBeTrue();
+    });
 });
+
+describe('the key, through Warden', function () {
+    it('keeps the key in the same three fields of the settings row', function () {
+        $settings = new Settings();
+        $key = ApiKey::forSettings($settings)->generate();
+
+        expect($key)->toMatch('/\Aprm_[0-9a-f]{64}\z/')
+            ->and($settings->apiKeyHash())->toStartWith('$argon2id$')
+            ->and($settings->apiKeyPrefix())->toBe(substr($key, 0, 12))
+            ->and($settings->hasApiKey())->toBeTrue();
+    });
+
+    it('clears all three on revoke and leaves the switches alone', function () {
+        $settings = new Settings();
+        $settings->save(['allow_rota_writes' => true]);
+        $key = ApiKey::forSettings($settings);
+        $key->generate();
+        $key->revoke();
+
+        expect($settings->hasApiKey())->toBeFalse()
+            ->and($settings->apiKeyPrefix())->toBe('')
+            ->and($settings->apiKeyCreatedAt())->toBe('')
+            ->and($settings->allowRotaWrites())->toBeTrue();
+    });
+});
+
+/**
+ * Key storage that counts reads of the hash — one per check of a key-shaped
+ * string — and holds no key, so every check fails.
+ */
+class CountingKeyStorage implements SingleKeyStorage
+{
+    public int $reads = 0;
+
+    public function keyHash(): string
+    {
+        $this->reads++;
+
+        return '';
+    }
+
+    public function keyDisplayPrefix(): string
+    {
+        return '';
+    }
+
+    public function keyCreatedAt(): string
+    {
+        return '';
+    }
+
+    public function storeKey(string $hash, string $displayPrefix, string $createdAt): void
+    {
+    }
+
+    public function clearKey(): void
+    {
+    }
+}
 
 describe('handle', function () {
     it('dispatches a request and answers with HTTP 200', function () {

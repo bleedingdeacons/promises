@@ -9,7 +9,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-use Promises\Auth\ApiKeyManager;
+use Promises\Auth\ApiKey;
 use Promises\Http\McpController;
 use Promises\Mcp\Server;
 use Promises\Mcp\ToolRegistry;
@@ -30,6 +30,7 @@ use Promises\Tools\Unity\ListMembersTool;
 use Promises\Tools\Unity\ListPositionsTool;
 use Psr\Container\ContainerInterface;
 use Unity\Core\Interfaces\Container;
+use Warden\SingleKey\SingleKey;
 use Unity\Groups\Interfaces\GroupRepository;
 use Unity\Meetings\Interfaces\MeetingRepository;
 use Unity\Members\Interfaces\MemberRepository;
@@ -60,8 +61,8 @@ class PromisesServiceProvider
             return new Settings();
         });
 
-        $container->register(ApiKeyManager::class, static function (ContainerInterface $c): ApiKeyManager {
-            return new ApiKeyManager($c->get(Settings::class));
+        $container->register(SingleKey::class, static function (ContainerInterface $c): SingleKey {
+            return ApiKey::forSettings($c->get(Settings::class));
         });
 
         $container->register(Presenter::class, static function (ContainerInterface $c): Presenter {
@@ -79,7 +80,7 @@ class PromisesServiceProvider
         $container->register(McpController::class, static function (ContainerInterface $c): McpController {
             return new McpController(
                 $c->get(Server::class),
-                $c->get(ApiKeyManager::class),
+                $c->get(SingleKey::class),
                 $c->get(ToolRegistry::class)
             );
         });

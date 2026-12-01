@@ -9,6 +9,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+use Warden\SingleKey\SingleKeyStorage;
+
 /**
  * Reads and writes the single wp_options row Promises owns.
  *
@@ -17,11 +19,15 @@ if (!defined('ABSPATH')) {
  * a partially-written settings form can never leave half the plugin
  * configured.
  *
+ * It is also where Warden keeps the API key: {@see SingleKeyStorage} over the
+ * same three fields the key has always used, so moving to Warden moved no
+ * data and every key issued before it still works.
+ *
  * Defaults are chosen so that a freshly activated Promises exposes nothing it
  * shouldn't: no key means the endpoint rejects everything, masking is on, and
  * the rota write tools are off.
  */
-class Settings
+class Settings implements SingleKeyStorage
 {
     /**
      * The stored shape. Every getter below falls back to these, so a missing
@@ -103,6 +109,37 @@ class Settings
     public function hasApiKey(): bool
     {
         return $this->apiKeyHash() !== '';
+    }
+
+    // ── SingleKeyStorage (Warden) ──
+
+    public function keyHash(): string
+    {
+        return $this->apiKeyHash();
+    }
+
+    public function keyDisplayPrefix(): string
+    {
+        return $this->apiKeyPrefix();
+    }
+
+    public function keyCreatedAt(): string
+    {
+        return $this->apiKeyCreatedAt();
+    }
+
+    public function storeKey(string $hash, string $displayPrefix, string $createdAt): void
+    {
+        $this->save([
+            'api_key_hash' => $hash,
+            'api_key_prefix' => $displayPrefix,
+            'api_key_created_at' => $createdAt,
+        ]);
+    }
+
+    public function clearKey(): void
+    {
+        $this->storeKey('', '', '');
     }
 
     public function maskPii(): bool
