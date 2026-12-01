@@ -19,7 +19,6 @@ use BleedingDeacons\WpMocks\TestCase;
 
 pest()->extend(TestCase::class)->in(
     'Admin',
-    'Auth',
     'Http',
     'Mcp',
     'Tools',

@@ -4,8 +4,92 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "7ef150bc4e27f750942fe8f765f5ea1c",
-    "packages": [],
+    "content-hash": "9c632bd3b93b5ec3b62424f219f34624",
+    "packages": [
+        {
+            "name": "bleedingdeacons/warden",
+            "version": "v1.0.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/bleedingdeacons/warden.git",
+                "reference": "94470bd4b7672db4ab5a91ccc8ed02eb7dca6e49"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/bleedingdeacons/warden/zipball/94470bd4b7672db4ab5a91ccc8ed02eb7dca6e49",
+                "reference": "94470bd4b7672db4ab5a91ccc8ed02eb7dca6e49",
+                "shasum": ""
+            },
+            "require": {
+                "php": ">=8.4"
+            },
+            "require-dev": {
+                "bleedingdeacons/wp-mocks": "^3.0",
+                "mockery/mockery": "^1.4",
+                "pestphp/pest": "^5.2",
+                "phpstan/phpstan": "^2.0",
+                "phpunit/phpunit": "^13.0",
+                "squizlabs/php_codesniffer": "^4.0",
+                "szepeviktor/phpstan-wordpress": "^2.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "Warden\\": "src/"
+                }
+            },
+            "autoload-dev": {
+                "psr-4": {
+                    "Warden\\Tests\\": "tests/"
+                }
+            },
+            "scripts": {
+                "test": [
+                    "pest"
+                ],
+                "test:unit": [
+                    "pest --testsuite=Unit"
+                ],
+                "test:coverage": [
+                    "pest --coverage-html ./tests/coverage"
+                ],
+                "phpcs": [
+                    "phpcs --standard=.phpcs.xml.dist"
+                ],
+                "phpcs:fix": [
+                    "phpcbf --standard=.phpcs.xml.dist"
+                ],
+                "phpstan": [
+                    "phpstan analyse --memory-limit=1G"
+                ],
+                "stan": [
+                    "@phpstan"
+                ],
+                "analyse": [
+                    "@phpstan"
+                ],
+                "check": [
+                    "@phpcs",
+                    "@stan",
+                    "@test"
+                ]
+            },
+            "license": [
+                "MIT (Modified)"
+            ],
+            "authors": [
+                {
+                    "name": "The Bleeding Deacons"
+                }
+            ],
+            "description": "API keys for the Bleeding Deacons suite: key format, Argon2id hashing, fixed-cost verification, reading the key from a request, a once-per-request permission check, and a single-key manager with its admin section. Shared by Integrity, Promises and Sentinel. A Composer library, not a WordPress plugin.",
+            "support": {
+                "source": "https://github.com/bleedingdeacons/warden/tree/v1.0.0",
+                "issues": "https://github.com/bleedingdeacons/warden/issues"
+            },
+            "time": "2026-12-01T21:04:23+00:00"
+        }
+    ],
     "packages-dev": [
         {
             "name": "antecedent/patchwork",
@@ -4852,9 +4936,9 @@
     "prefer-lowest": false,
     "platform": {
         "php": ">=8.4",
-        "ext-mbstring": "*",
-        "ext-json": "*"
+        "ext-json": "*",
+        "ext-mbstring": "*"
     },
     "platform-dev": {},
-    "plugin-api-version": "2.9.0"
+    "plugin-api-version": "2.11.0"
 }

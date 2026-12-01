@@ -52,6 +52,15 @@ define('PROMISES_OPTION_KEY', 'promises_settings');
 // the initialize result; see Mcp\Server for the down-level negotiation.
 define('PROMISES_MCP_PROTOCOL_VERSION', '2026-07-28');
 
+// Composer's autoloader, when present. It supplies the Warden library — the
+// API key, its admin panel and the once-per-request permission check — which
+// the production build ships in vendor/. Guarded, as Sentinel's is, so a
+// checkout without vendor/ fails at the first Warden class rather than here.
+$promises_autoloader = PROMISES_PLUGIN_DIR . 'vendor/autoload.php';
+if (file_exists($promises_autoloader)) {
+    require_once $promises_autoloader;
+}
+
 // Autoloader for Promises namespace
 spl_autoload_register(function ($class) {
     try {

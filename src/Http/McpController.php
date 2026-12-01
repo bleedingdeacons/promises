@@ -9,11 +9,13 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-use Promises\Auth\ApiKeyManager;
 use Promises\Logger\HasLogger;
 use Promises\Mcp\JsonRpc;
 use Promises\Mcp\Server;
 use Promises\Mcp\ToolRegistry;
+use Warden\OncePerRequest;
+use Warden\PresentedKey;
+use Warden\SingleKey\SingleKey;
 use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -41,11 +43,24 @@ class McpController
 
     public const NAMESPACE = 'promises/v1';
 
+    /**
+     * The permission_callback for every route here: judge(), once per request.
+     *
+     * WordPress calls a route's permission_callback again after dispatch —
+     * rest_send_allow_header() asks every handler on the matched route, with
+     * the same request, to build the Allow header. /mcp has two handlers, so
+     * each request was authenticated three times: three Argon2id verifies,
+     * and three "rejected" warnings for one bad key. Warden's OncePerRequest
+     * answers the repeats from the first verdict.
+     */
+    private OncePerRequest $permission;
+
     public function __construct(
         private Server $server,
-        private ApiKeyManager $keys,
+        private SingleKey $key,
         private ToolRegistry $tools
     ) {
+        $this->permission = new OncePerRequest(fn (WP_REST_Request $request): bool|WP_Error => $this->judge($request));
     }
 
     public function registerRoutes(): void
@@ -76,6 +91,42 @@ class McpController
         // after WordPress's own rest_send_allow_header(), which sits on this
         // filter at the default priority 10.
         add_filter('rest_post_dispatch', [$this, 'correctAllowHeader'], 20, 3);
+
+        // Every response under promises/v1 is no-store; see noStore().
+        add_filter('rest_post_dispatch', [$this, 'noStore'], 20, 3);
+    }
+
+    /**
+     * Mark every response under promises/v1 `Cache-Control: no-store, private`.
+     *
+     * Every route here is authenticated by an API key header, which shared
+     * caches do not recognise, and WordPress only sends REST no-cache headers
+     * to logged-in WordPress users. So nothing told a proxy not to keep these.
+     * On the test site SiteGround's proxy cache stored an authenticated
+     * `GET /promises/v1/health` and then served it, `X-Proxy-Cache: HIT`, to a
+     * request carrying no key at all. Health only lists tool names, but the
+     * hole is the route shape, not the payload: any authenticated GET added
+     * here later would have leaked the same way.
+     *
+     * Refusals too — a 401 is cheap to recompute and must never be served in
+     * place of a later, authorised answer. Sentinel's Monitor routes and
+     * Integrity send the same header for the same reason.
+     *
+     * @param mixed $response
+     * @param mixed $server
+     * @return mixed
+     */
+    public function noStore($response, $server, WP_REST_Request $request)
+    {
+        if (!$response instanceof WP_REST_Response) {
+            return $response;
+        }
+
+        if (str_starts_with(ltrim($request->get_route(), '/'), self::NAMESPACE . '/')) {
+            $response->header('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0, private');
+        }
+
+        return $response;
     }
 
     /**
@@ -126,15 +177,19 @@ class McpController
     }
 
     /**
-     * Bearer token or X-API-Key, checked against the stored hash.
-     *
-     * @return true|WP_Error
+     * Bearer token or X-API-Key, checked against the stored hash — once per
+     * request, however often WordPress asks.
      */
     public function authenticate(WP_REST_Request $request): bool|WP_Error
     {
-        $presented = $this->presentedKey($request);
+        return ($this->permission)($request);
+    }
 
-        if ($this->keys->verify($presented)) {
+    private function judge(WP_REST_Request $request): bool|WP_Error
+    {
+        $presented = PresentedKey::fromRequest($request);
+
+        if ($this->key->verify($presented)) {
             return true;
         }
 
@@ -226,26 +281,6 @@ class McpController
             'protocolVersion' => PROMISES_MCP_PROTOCOL_VERSION,
             'tools' => array_keys($this->tools->all()),
         ], 200);
-    }
-
-    /**
-     * The key presented on this request, or an empty string.
-     *
-     * Authorization is checked first and X-API-Key second. Some hosts strip
-     * Authorization before PHP sees it (CGI setups that do not pass it
-     * through), which is exactly why the second header exists.
-     */
-    private function presentedKey(WP_REST_Request $request): string
-    {
-        $authorization = $request->get_header('Authorization');
-
-        if (is_string($authorization) && preg_match('/^Bearer\s+(.+)$/i', trim($authorization), $matches) === 1) {
-            return trim($matches[1]);
-        }
-
-        $apiKey = $request->get_header('X-API-Key');
-
-        return is_string($apiKey) ? trim($apiKey) : '';
     }
 
     /**
