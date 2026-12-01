@@ -91,6 +91,42 @@ class McpController
         // after WordPress's own rest_send_allow_header(), which sits on this
         // filter at the default priority 10.
         add_filter('rest_post_dispatch', [$this, 'correctAllowHeader'], 20, 3);
+
+        // Every response under promises/v1 is no-store; see noStore().
+        add_filter('rest_post_dispatch', [$this, 'noStore'], 20, 3);
+    }
+
+    /**
+     * Mark every response under promises/v1 `Cache-Control: no-store, private`.
+     *
+     * Every route here is authenticated by an API key header, which shared
+     * caches do not recognise, and WordPress only sends REST no-cache headers
+     * to logged-in WordPress users. So nothing told a proxy not to keep these.
+     * On the test site SiteGround's proxy cache stored an authenticated
+     * `GET /promises/v1/health` and then served it, `X-Proxy-Cache: HIT`, to a
+     * request carrying no key at all. Health only lists tool names, but the
+     * hole is the route shape, not the payload: any authenticated GET added
+     * here later would have leaked the same way.
+     *
+     * Refusals too — a 401 is cheap to recompute and must never be served in
+     * place of a later, authorised answer. Sentinel's Monitor routes and
+     * Integrity send the same header for the same reason.
+     *
+     * @param mixed $response
+     * @param mixed $server
+     * @return mixed
+     */
+    public function noStore($response, $server, WP_REST_Request $request)
+    {
+        if (!$response instanceof WP_REST_Response) {
+            return $response;
+        }
+
+        if (str_starts_with(ltrim($request->get_route(), '/'), self::NAMESPACE . '/')) {
+            $response->header('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0, private');
+        }
+
+        return $response;
     }
 
     /**

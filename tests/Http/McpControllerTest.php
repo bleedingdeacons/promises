@@ -318,6 +318,42 @@ describe('GET and the Allow header', function () {
     });
 });
 
+// SiteGround's proxy cache stored an authenticated GET /health on the test
+// site and served it to a request with no key. Nothing here may be cached.
+describe('no-store', function () {
+    it('marks every promises/v1 response, refusals included, as never to be cached', function (string $route, int $status) {
+        $response = mcpController()->noStore(new WP_REST_Response(null, $status), null, new WP_REST_Request([], $route));
+
+        expect($response->get_headers()['Cache-Control'] ?? '')
+            ->toContain('no-store')
+            ->toContain('private');
+    })->with([
+        'health' => ['/promises/v1/health', 200],
+        'mcp' => ['/promises/v1/mcp', 200],
+        'a refusal' => ['/promises/v1/health', 401],
+        'the 405 on GET' => ['/promises/v1/mcp', 405],
+    ]);
+
+    it('leaves other plugins\' routes alone', function (string $route) {
+        $response = mcpController()->noStore(new WP_REST_Response(), null, new WP_REST_Request([], $route));
+
+        expect($response->get_headers())->not->toHaveKey('Cache-Control');
+    })->with(['/wp/v2/posts', '/promises-other/v1/x', '/integrity/v1/groups']);
+
+    it('passes through anything that is not a response', function () {
+        $error = new WP_Error('nope', 'nope');
+
+        expect(mcpController()->noStore($error, null, new WP_REST_Request([], '/promises/v1/health')))->toBe($error);
+    });
+
+    it('is hooked on rest_post_dispatch', function () {
+        $controller = mcpController();
+        $controller->registerRoutes();
+
+        expect(has_filter('rest_post_dispatch', [$controller, 'noStore']))->not->toBeFalse();
+    });
+});
+
 it('reports the protocol version and tool names on health', function () {
     $data = mcpController()->health()->get_data();
 
