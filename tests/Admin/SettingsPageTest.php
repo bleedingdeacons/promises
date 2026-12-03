@@ -51,3 +51,42 @@ it('reuses the parent slug for the child so it renames rather than duplicates', 
 
     expect(WpState::$menus[1]['slug'])->toBe(WpState::$menus[0]['slug']);
 });
+
+/*
+ * The Connect Claude Code section: a ready-to-paste `claude mcp add` command,
+ * with the new key in it the one time the key is shown.
+ */
+function renderPromisesSettings(SettingsPage $page): string
+{
+    // The one admin template function wp-mocks does not provide; what it
+    // prints is not what these tests are about.
+    \Brain\Monkey\Functions\when('submit_button')->justReturn(null);
+
+    ob_start();
+    $page->render();
+
+    return (string) ob_get_clean();
+}
+
+it('offers a claude mcp add command with a placeholder until a key is generated', function () {
+    $html = renderPromisesSettings(new SettingsPage());
+
+    expect($html)->toContain('Connect Claude Code')
+        ->toContain('claude mcp add --scope user --transport http promises-')
+        ->toContain('/wp-json/promises/v1/mcp --header &quot;Authorization: Bearer &lt;your API key&gt;&quot;');
+});
+
+it('puts a new key into the command once, alongside the panel', function () {
+    $page = new SettingsPage();
+    $page->keySection()->handleGenerate();
+
+    $first = renderPromisesSettings($page);
+    $second = renderPromisesSettings(new SettingsPage());
+
+    preg_match_all('/prm_[0-9a-f]{64}/', $first, $m);
+
+    expect(array_unique($m[0]))->toHaveCount(1)
+        ->and($first)->toContain('Bearer ' . $m[0][0])
+        ->and($second)->not->toContain($m[0][0])
+        ->and($second)->toContain('Bearer &lt;your API key&gt;');
+});
