@@ -92,6 +92,16 @@ curl -s https://your-site.example/wp-json/promises/v1/health \
   -H "Authorization: Bearer prm_your_key"
 ```
 
+**Failed attempts are throttled** (from 2.2.0, with Warden 1.1's
+`FailureThrottle`): after 20 failures from one `REMOTE_ADDR` in a 15-minute
+window, that address gets 429 with `Retry-After` until the window turns,
+without its key being verified — every key-shaped guess otherwise costs a
+64 MiB Argon2id verify. The failure that spends the budget is logged once
+("MCP client blocked after repeated failures"); the refusals after it are not.
+A client behind the same address as someone guessing keys is refused too, so
+a misconfigured client retrying a stale key can lock out its own office until
+the window turns.
+
 ## Tools
 
 Every tool is registered only when the data behind it is actually available.
@@ -163,7 +173,8 @@ the same three fields the key always used, the settings screen's key panel is
 `SingleKeyAdminSection`, and every route's `permission_callback` goes through
 `OncePerRequest` — WordPress calls that callback again from
 `rest_send_allow_header()`, once per handler, so without it each request was
-authenticated three times.
+authenticated three times. Failed checks are counted by `FailureThrottle`
+(Warden 1.1), under the bucket name `promises_mcp`.
 
 Promises has no container of its own — it registers into Unity's on
 `unity/register_services` and resolves everything lazily, so plugin load order

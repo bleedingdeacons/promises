@@ -11,6 +11,7 @@ use Promises\Mcp\JsonRpc;
 use Promises\Mcp\Server;
 use Promises\Mcp\ToolRegistry;
 use Promises\Settings\Settings;
+use Warden\FailureThrottle;
 use Warden\KeyFormat;
 use Warden\SingleKey\SingleKey;
 use Warden\SingleKey\SingleKeyStorage;
@@ -150,6 +151,95 @@ describe('authentication', function () {
         $request = new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer ' . $legacy]);
 
         expect(mcpController()->authenticate($request))->toBeTrue();
+    });
+});
+
+// Twenty failed key checks from one address within fifteen minutes, and the
+// address is refused unverified until those minutes are up. Built here with a
+// budget of two so the block is reached quickly.
+describe('failure throttle', function () {
+    beforeEach(function () {
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+        $this->throttle = new FailureThrottle(McpController::THROTTLE_NAME, 2);
+        $registry = new ToolRegistry();
+        $this->throttled = new McpController(new Server($registry), ApiKey::forSettings(new Settings()), $registry, $this->throttle);
+        $this->wrong = new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer prm_wrong']);
+    });
+
+    afterEach(function () {
+        unset($_SERVER['REMOTE_ADDR']);
+    });
+
+    it('builds a throttle of its own when none is given', function () {
+        mcpController()->authenticate($this->wrong);
+
+        expect((new FailureThrottle(McpController::THROTTLE_NAME))->failures('203.0.113.7'))->toBe(1);
+    });
+
+    it('counts each refused request once, however often WordPress asks', function () {
+        $this->throttled->authenticate($this->wrong);
+        $this->throttled->authenticate($this->wrong);
+
+        expect($this->throttle->failures('203.0.113.7'))->toBe(1);
+    });
+
+    it('refuses an address with 429 once its budget is spent, even with the right key', function () {
+        $good = authorisedMcpRequest();
+        $this->throttled->authenticate(new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer prm_wrong']));
+        $this->throttled->authenticate(new WP_REST_Request([], '/promises/v1/mcp'));
+
+        $result = $this->throttled->authenticate($good);
+
+        expect($result)->toBeInstanceOf(WP_Error::class)
+            ->and($result->get_error_code())->toBe('promises_too_many_attempts')
+            ->and($result->get_error_data())->toBe(['status' => 429])
+            ->and($this->throttle->failures('203.0.113.7'))->toBe(2);
+    });
+
+    // The point of refusing unverified: a blocked address spends no Argon2id.
+    it('does not verify a key from a blocked address', function () {
+        $storage = new CountingKeyStorage();
+        $registry = new ToolRegistry();
+        $controller = new McpController(new Server($registry), new SingleKey($storage, new KeyFormat('prm_')), $registry, $this->throttle);
+
+        foreach (range(1, 3) as $ignored) {
+            $controller->authenticate(new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer prm_' . str_repeat('0', 64)]));
+        }
+
+        expect($storage->reads)->toBe(2);
+    });
+
+    it('leaves other addresses alone', function () {
+        $good = authorisedMcpRequest();
+        $this->throttled->authenticate(new WP_REST_Request([], '/promises/v1/mcp'));
+        $this->throttled->authenticate(new WP_REST_Request([], '/promises/v1/mcp'));
+
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.8';
+
+        expect($this->throttled->authenticate($good))->toBeTrue();
+    });
+
+    it('does not count a request that succeeds', function () {
+        $this->throttled->authenticate(authorisedMcpRequest());
+
+        expect($this->throttle->failures('203.0.113.7'))->toBe(0);
+    });
+
+    it('adds Retry-After to its own 429s only', function () {
+        $refused = $this->throttled->retryAfter(new WP_REST_Response(null, 429), null, new WP_REST_Request([], '/promises/v1/health'));
+        $other = $this->throttled->retryAfter(new WP_REST_Response(null, 429), null, new WP_REST_Request([], '/other/v1/thing'));
+        $unauthorised = $this->throttled->retryAfter(new WP_REST_Response(null, 401), null, new WP_REST_Request([], '/promises/v1/mcp'));
+
+        expect((int) ($refused->get_headers()['Retry-After'] ?? 0))->toBeGreaterThan(0)->toBeLessThanOrEqual(FailureThrottle::DEFAULT_WINDOW_SECONDS)
+            ->and($other->get_headers())->not->toHaveKey('Retry-After')
+            ->and($unauthorised->get_headers())->not->toHaveKey('Retry-After');
+    });
+
+    it('is hooked on rest_post_dispatch', function () {
+        $controller = mcpController();
+        $controller->registerRoutes();
+
+        expect(has_filter('rest_post_dispatch', [$controller, 'retryAfter']))->not->toBeFalse();
     });
 });
 
