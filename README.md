@@ -102,6 +102,14 @@ A client behind the same address as someone guessing keys is refused too, so
 a misconfigured client retrying a stale key can lock out its own office until
 the window turns.
 
+**Keys expire** (from 2.3.0, with Warden 1.2's `KeyLifetime`): the key works
+for three months after it is generated, then every request with it gets 401
+`promises_key_expired`, which tells the key's holder to generate a new one.
+**Key lifetime** on Promises → Settings overrides this: 1, 3, 6 or 12 months,
+or never expires. It counts from when the key was generated and applies to the
+key already issued, so lengthening it revives an expired key without changing
+it. The settings screen shows when the current key expires.
+
 ## Tools
 
 Every tool is registered only when the data behind it is actually available.

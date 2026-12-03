@@ -138,6 +138,7 @@ class SettingsPage
 
         echo '<h2>' . esc_html__('API key', 'promises') . '</h2>';
         $this->keySection()->render();
+        $this->renderExpiry();
 
         echo '<h2>' . esc_html__('What the server exposes', 'promises') . '</h2>';
 
@@ -166,11 +167,84 @@ class SettingsPage
         );
         echo '</p></td></tr>';
 
+        echo '<tr><th scope="row"><label for="promises-key-lifetime">' . esc_html__('Key lifetime', 'promises') . '</label></th><td>';
+        echo '<select id="promises-key-lifetime" name="key_lifetime_months">';
+        foreach (Settings::KEY_LIFETIME_CHOICES as $months) {
+            echo '<option value="' . esc_attr((string) $months) . '"' . selected($settings['key_lifetime_months'], $months, false) . '>'
+                . esc_html(self::lifetimeLabel($months)) . '</option>';
+        }
+        echo '</select><p class="description">';
+        echo esc_html__(
+            'How long the API key works after it is generated. Three months unless changed. The change applies to the key already issued too: lengthening it revives an expired key, shortening it may expire the key at once.',
+            'promises'
+        );
+        echo '</p></td></tr>';
+
         echo '</tbody></table>';
         submit_button(__('Save settings', 'promises'));
         echo '</form>';
 
         echo '</div>';
+    }
+
+    /**
+     * When the key expires, under the key panel.
+     */
+    private function renderExpiry(): void
+    {
+        $lifetime = ApiKey::lifetime($this->settings);
+
+        if ($lifetime === null) {
+            echo '<p class="description">' . esc_html__(
+                'An older copy of the Warden library is loaded on this site, so keys do not expire. Update the other suite plugins (Integrity, Sentinel) to enforce the key lifetime.',
+                'promises'
+            ) . '</p>';
+
+            return;
+        }
+
+        if (!$this->key->isIssued()) {
+            return;
+        }
+
+        $createdAt = $this->key->createdAt();
+
+        if (!$lifetime->expires()) {
+            echo '<p>' . esc_html__('This key does not expire.', 'promises') . '</p>';
+        } elseif ($lifetime->hasExpired($createdAt)) {
+            echo '<div class="notice notice-error inline"><p>' . esc_html(sprintf(
+                /* translators: %s: when the key expired (UTC) */
+                __('This key expired on %s UTC. Every request is refused until you generate a new key or lengthen the key lifetime below.', 'promises'),
+                $lifetime->expiresAt($createdAt)
+            )) . '</p></div>';
+        } else {
+            echo '<p>' . esc_html(sprintf(
+                /* translators: %s: when the key expires (UTC) */
+                __('This key expires on %s UTC. Generate a new one before then.', 'promises'),
+                $lifetime->expiresAt($createdAt)
+            )) . '</p>';
+        }
+    }
+
+    private static function lifetimeLabel(int $months): string
+    {
+        if ($months === 0) {
+            return __('Never expires', 'promises');
+        }
+
+        $label = sprintf(
+            /* translators: %d: number of months */
+            _n('%d month', '%d months', $months, 'promises'),
+            $months
+        );
+
+        return $months === Settings::DEFAULT_KEY_LIFETIME_MONTHS
+            ? sprintf(
+                /* translators: %s: e.g. "3 months" */
+                __('%s (default)', 'promises'),
+                $label
+            )
+            : $label;
     }
 
     public function handleSave(): void
@@ -183,6 +257,9 @@ class SettingsPage
         $this->settings->save([
             'mask_pii' => isset($_POST['mask_pii']),
             'allow_rota_writes' => isset($_POST['allow_rota_writes']),
+            'key_lifetime_months' => Settings::lifetimeChoice(
+                isset($_POST['key_lifetime_months']) ? sanitize_text_field(wp_unslash((string) $_POST['key_lifetime_months'])) : ''
+            ),
         ]);
 
         $this->redirectBack();

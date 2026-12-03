@@ -81,7 +81,9 @@ class PromisesServiceProvider
             return new McpController(
                 $c->get(Server::class),
                 $c->get(SingleKey::class),
-                $c->get(ToolRegistry::class)
+                $c->get(ToolRegistry::class),
+                null,
+                ApiKey::lifetime($c->get(Settings::class))
             );
         });
     }

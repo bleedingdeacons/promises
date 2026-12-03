@@ -16,6 +16,7 @@ use Promises\Mcp\ToolRegistry;
 use Warden\FailureThrottle;
 use Warden\OncePerRequest;
 use Warden\PresentedKey;
+use Warden\SingleKey\KeyLifetime;
 use Warden\SingleKey\SingleKey;
 use WP_Error;
 use WP_REST_Request;
@@ -69,7 +70,8 @@ class McpController
         private Server $server,
         private SingleKey $key,
         private ToolRegistry $tools,
-        ?FailureThrottle $throttle = null
+        ?FailureThrottle $throttle = null,
+        private ?KeyLifetime $lifetime = null
     ) {
         $this->permission = new OncePerRequest(fn (WP_REST_Request $request): bool|WP_Error => $this->judge($request));
 
@@ -254,7 +256,26 @@ class McpController
         $presented = PresentedKey::fromRequest($request);
 
         if ($this->key->verify($presented)) {
-            return true;
+            $lifetime = $this->lifetime;
+            $createdAt = $this->key->createdAt();
+
+            if ($lifetime === null || !$lifetime->hasExpired($createdAt)) {
+                return true;
+            }
+
+            // Checked after verifying, so an expired key costs the same as a
+            // live one and only its holder learns that it expired. The holder
+            // is told, because "generate a new key" is the whole fix.
+            $this->fail($request, $ip, 'key expired');
+
+            return new WP_Error(
+                'promises_key_expired',
+                sprintf(
+                    'This API key expired on %s UTC. Generate a new one on Promises → Settings, or lengthen the key lifetime there.',
+                    $lifetime->expiresAt($createdAt)
+                ),
+                ['status' => 401]
+            );
         }
 
         // One message for every failure — absent, malformed and wrong keys

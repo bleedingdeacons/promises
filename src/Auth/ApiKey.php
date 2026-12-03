@@ -11,6 +11,7 @@ if (!defined('ABSPATH')) {
 
 use Promises\Settings\Settings;
 use Warden\KeyFormat;
+use Warden\SingleKey\KeyLifetime;
 use Warden\SingleKey\SingleKey;
 
 /**
@@ -33,5 +34,18 @@ final class ApiKey
     public static function forSettings(Settings $settings): SingleKey
     {
         return new SingleKey($settings, new KeyFormat(self::PREFIX));
+    }
+
+    /**
+     * How long the key lives, from the settings screen; null when the loaded
+     * Warden predates KeyLifetime (1.2), in which case keys do not expire.
+     */
+    public static function lifetime(Settings $settings): ?KeyLifetime
+    {
+        if (!class_exists(KeyLifetime::class)) {
+            return null;
+        }
+
+        return new KeyLifetime($settings->keyLifetimeMonths());
     }
 }
