@@ -3,8 +3,8 @@ Contributors: thebleedingdeacons
 Tags: mcp, model context protocol, unity, intergroup, rota
 Requires at least: 6.1
 Tested up to: 7.1.1
-Stable tag: 2.2.0
-Build date: 2026/12/03 19:22:40
+Stable tag: 2.3.0
+Build date: 2026/12/03 20:14:27
 Requires PHP: 8.4
 License: MIT (Modified)
 
