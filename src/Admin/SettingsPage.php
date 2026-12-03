@@ -10,6 +10,7 @@ if (!defined('ABSPATH')) {
 }
 
 use Promises\Auth\ApiKey;
+use Promises\Mcp\SiteIdentity;
 use Promises\Settings\Settings;
 use Warden\FailureThrottle;
 use Warden\SingleKey\SingleKey;
@@ -112,6 +113,11 @@ class SettingsPage
         $settings = $this->settings->all();
         $endpoint = rest_url('promises/v1/mcp');
 
+        // Taken before the panel renders, so the new key can also go into the
+        // ready-to-paste command below; it is still shown only once.
+        $newKey = $this->keySection()->takeNewKey();
+        $shownKey = $newKey !== '' ? $newKey : '<your API key>';
+
         echo '<div class="wrap">';
         echo '<h1>' . esc_html__('Promises — MCP server', 'promises') . '</h1>';
 
@@ -137,8 +143,26 @@ class SettingsPage
         }
 
         echo '<h2>' . esc_html__('API key', 'promises') . '</h2>';
-        $this->keySection()->render();
+        $this->keySection()->render($newKey);
         $this->renderExpiry();
+
+        $serverName = SiteIdentity::current()->mcpServerName();
+
+        echo '<h2>' . esc_html__('Connect Claude Code', 'promises') . '</h2>';
+        echo '<p>' . esc_html__('Register this site as an MCP server, available in every project:', 'promises') . '</p>';
+        echo '<pre style="user-select:all;white-space:pre-wrap;background:#f6f7f7;padding:8px 12px;">'
+            . esc_html(sprintf(
+                'claude mcp add --scope user --transport http %s %s --header "Authorization: Bearer %s"',
+                $serverName,
+                $endpoint,
+                $shownKey
+            ))
+            . '</pre>';
+        echo '<p class="description">' . esc_html(sprintf(
+            /* translators: %s: the suggested MCP server name */
+            __('The name %s comes from this site\'s address, so the same command from another site — test, staging, live — adds a second server instead of replacing this one. One Claude Code session can use them all; each tool is prefixed with its server\'s name.', 'promises'),
+            $serverName
+        )) . '</p>';
 
         echo '<h2>' . esc_html__('What the server exposes', 'promises') . '</h2>';
 

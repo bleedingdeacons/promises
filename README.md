@@ -85,6 +85,17 @@ Authorization: Bearer prm_…
 `X-API-Key: prm_…` works too, for hosts that strip `Authorization` before PHP
 sees it.
 
+For Claude Code, the settings screen's **Connect Claude Code** section gives
+the whole command, with the new key filled in the one time it is shown:
+
+```
+claude mcp add --scope user --transport http promises-your-site-example https://your-site.example/wp-json/promises/v1/mcp --header "Authorization: Bearer prm_…"
+```
+
+The server name comes from the site's address (e.g.
+`promises-aa-bristol-org-amber`), so the same command from test, staging and
+live adds a separate server for each instead of replacing one.
+
 A quick check that the key and the tool set are what you expect:
 
 ```bash
