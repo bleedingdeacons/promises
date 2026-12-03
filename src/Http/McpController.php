@@ -13,6 +13,7 @@ use Promises\Logger\HasLogger;
 use Promises\Mcp\JsonRpc;
 use Promises\Mcp\Server;
 use Promises\Mcp\ToolRegistry;
+use Warden\FailureThrottle;
 use Warden\OncePerRequest;
 use Warden\PresentedKey;
 use Warden\SingleKey\SingleKey;
@@ -43,6 +44,9 @@ class McpController
 
     public const NAMESPACE = 'promises/v1';
 
+    /** Names this endpoint's buckets in Warden's failure throttle. */
+    public const THROTTLE_NAME = 'promises_mcp';
+
     /**
      * The permission_callback for every route here: judge(), once per request.
      *
@@ -55,12 +59,25 @@ class McpController
      */
     private OncePerRequest $permission;
 
+    /**
+     * Failed attempts one address may make before it is refused unverified,
+     * or null when the loaded Warden predates FailureThrottle (1.1).
+     */
+    private ?FailureThrottle $throttle;
+
     public function __construct(
         private Server $server,
         private SingleKey $key,
-        private ToolRegistry $tools
+        private ToolRegistry $tools,
+        ?FailureThrottle $throttle = null
     ) {
         $this->permission = new OncePerRequest(fn (WP_REST_Request $request): bool|WP_Error => $this->judge($request));
+
+        // One copy of Warden loads per request, and it may be an older one
+        // shipped by another plugin in the suite — but a class that copy
+        // lacks is still found in Promises' own vendor/, so this guard only
+        // matters if every copy on the site is older.
+        $this->throttle = $throttle ?? (class_exists(FailureThrottle::class) ? new FailureThrottle(self::THROTTLE_NAME) : null);
     }
 
     public function registerRoutes(): void
@@ -94,6 +111,40 @@ class McpController
 
         // Every response under promises/v1 is no-store; see noStore().
         add_filter('rest_post_dispatch', [$this, 'noStore'], 20, 3);
+
+        // A throttled refusal says when to come back; see retryAfter().
+        add_filter('rest_post_dispatch', [$this, 'retryAfter'], 20, 3);
+    }
+
+    /**
+     * Add Retry-After to a 429 under promises/v1.
+     *
+     * The verdict is cached by OncePerRequest and WordPress turns the
+     * WP_Error into this response, so the status is the signal: only the
+     * throttle refuses with 429 here.
+     *
+     * @param mixed $response
+     * @param mixed $server
+     * @return mixed
+     */
+    public function retryAfter($response, $server, WP_REST_Request $request)
+    {
+        if (!$response instanceof WP_REST_Response || $response->get_status() !== 429 || $this->throttle === null) {
+            return $response;
+        }
+
+        if (!$this->isOwnRoute($request)) {
+            return $response;
+        }
+
+        $response->header('Retry-After', (string) $this->throttle->retryAfter());
+
+        return $response;
+    }
+
+    private function isOwnRoute(WP_REST_Request $request): bool
+    {
+        return str_starts_with(ltrim($request->get_route(), '/'), self::NAMESPACE . '/');
     }
 
     /**
@@ -122,7 +173,7 @@ class McpController
             return $response;
         }
 
-        if (str_starts_with(ltrim($request->get_route(), '/'), self::NAMESPACE . '/')) {
+        if ($this->isOwnRoute($request)) {
             $response->header('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0, private');
         }
 
@@ -187,6 +238,19 @@ class McpController
 
     private function judge(WP_REST_Request $request): bool|WP_Error
     {
+        $ip = self::clientIp();
+
+        // Checked before the key, so a blocked address costs nothing: no
+        // Argon2id verify, and no warning per attempt — the block itself was
+        // logged once, when it began.
+        if ($this->throttle !== null && $this->throttle->isBlocked($ip)) {
+            return new WP_Error(
+                'promises_too_many_attempts',
+                'Too many failed attempts from this address. Try again later.',
+                ['status' => 429]
+            );
+        }
+
         $presented = PresentedKey::fromRequest($request);
 
         if ($this->key->verify($presented)) {
@@ -197,17 +261,51 @@ class McpController
         // are indistinguishable to the caller. Which of the three it was goes
         // to the log, where it is useful for an admin debugging their own
         // client and useless to anyone else.
-        self::logWarning('MCP request rejected', [
-            'reason' => $presented === '' ? 'no credential presented' : 'key did not match',
-            'route' => $request->get_route(),
-            'ip' => isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash((string) $_SERVER['REMOTE_ADDR'])) : 'unknown',
-        ]);
+        $this->fail($request, $ip, $presented === '' ? 'no credential presented' : 'key did not match');
 
         return new WP_Error(
             'promises_unauthorized',
             'A valid API key is required. Send it as "Authorization: Bearer <key>" or in the X-API-Key header.',
             ['status' => 401]
         );
+    }
+
+    /**
+     * Log a refusal and count it against the address.
+     *
+     * The block is logged once, on the failure that starts it; the refusals
+     * after it are not logged at all.
+     */
+    private function fail(WP_REST_Request $request, string $ip, string $reason): void
+    {
+        $context = [
+            'reason' => $reason,
+            'route' => $request->get_route(),
+            'ip' => $ip !== '' ? $ip : 'unknown',
+        ];
+
+        self::logWarning('MCP request rejected', $context);
+
+        if ($this->throttle !== null && $this->throttle->penalise($ip)) {
+            self::logWarning('MCP client blocked after repeated failures', $context + [
+                'failures' => $this->throttle->maxFailures,
+                'retry_after' => $this->throttle->retryAfter(),
+            ]);
+        }
+    }
+
+    /**
+     * The client's address: REMOTE_ADDR only, through Warden where it can.
+     */
+    private static function clientIp(): string
+    {
+        if (class_exists(FailureThrottle::class)) {
+            return FailureThrottle::clientIp();
+        }
+
+        $address = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash((string) $_SERVER['REMOTE_ADDR'])) : '';
+
+        return filter_var($address, FILTER_VALIDATE_IP) !== false ? $address : '';
     }
 
     /**

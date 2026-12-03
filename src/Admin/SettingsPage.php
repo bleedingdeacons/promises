@@ -11,6 +11,7 @@ if (!defined('ABSPATH')) {
 
 use Promises\Auth\ApiKey;
 use Promises\Settings\Settings;
+use Warden\FailureThrottle;
 use Warden\SingleKey\SingleKey;
 use Warden\SingleKey\SingleKeyAdminSection;
 
@@ -126,6 +127,14 @@ class SettingsPage
         echo '<h2>' . esc_html__('Endpoint', 'promises') . '</h2>';
         echo '<p>' . esc_html__('Point your MCP client at this URL and send the API key as a bearer token.', 'promises') . '</p>';
         echo '<p><code style="user-select:all;">' . esc_html($endpoint) . '</code></p>';
+        if (class_exists(FailureThrottle::class)) {
+            echo '<p class="description">' . esc_html(sprintf(
+                /* translators: 1: failed attempts allowed per address, 2: minutes in the window */
+                __('After %1$d failed attempts within %2$d minutes, an address is refused without its key being checked until those minutes are up.', 'promises'),
+                FailureThrottle::DEFAULT_MAX_FAILURES,
+                intdiv(FailureThrottle::DEFAULT_WINDOW_SECONDS, 60)
+            )) . '</p>';
+        }
 
         echo '<h2>' . esc_html__('API key', 'promises') . '</h2>';
         $this->keySection()->render();
