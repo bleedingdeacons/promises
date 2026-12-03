@@ -9,7 +9,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-use Warden\SingleKey\SingleKeyStorage;
+use Warden\KeySet\KeySet;
+use Warden\KeySet\KeySetStorage;
 
 /**
  * Reads and writes the single wp_options row Promises owns.
@@ -19,78 +20,60 @@ use Warden\SingleKey\SingleKeyStorage;
  * a partially-written settings form can never leave half the plugin
  * configured.
  *
- * It is also where Warden keeps the API key: {@see SingleKeyStorage} over the
- * same three fields the key has always used, so moving to Warden moved no
- * data and every key issued before it still works.
+ * It is also where Warden keeps the API keys: {@see KeySetStorage} over the
+ * "api_keys" field, a list of key records (hashes, labels, auto-disable
+ * timers — never a key itself).
  *
  * Defaults are chosen so that a freshly activated Promises exposes nothing it
- * shouldn't: no key means the endpoint rejects everything, masking is on, and
- * the rota write tools are off. A key, once issued, lives three months unless
- * the lifetime is changed on the settings screen.
+ * shouldn't: no keys means the endpoint rejects everything, masking is on,
+ * and the rota write tools are off.
+ *
+ * <b>Before 2.5</b> the row held one key (api_key_hash, api_key_prefix,
+ * api_key_created_at) and a lifetime in months (key_lifetime_months).
+ * {@see migrateLegacyKey()} moves that key into the list once, and the next
+ * save drops the old fields.
  */
-class Settings implements SingleKeyStorage
+class Settings implements KeySetStorage
 {
-    /** Months a key lives by default. Warden's KeyLifetime::DEFAULT_MONTHS. */
-    public const DEFAULT_KEY_LIFETIME_MONTHS = 3;
-
-    /**
-     * The lifetimes an administrator may choose, in months; 0 never expires.
-     *
-     * @var list<int>
-     */
-    public const KEY_LIFETIME_CHOICES = [1, 3, 6, 12, 0];
+    /** The label the key carried over from before 2.5 is given. */
+    public const LEGACY_KEY_LABEL = 'Original key';
 
     /**
      * The stored shape. Every getter below falls back to these, so a missing
      * or truncated option row reads as "safe defaults" rather than as null.
      *
      * @var array{
-     *     api_key_hash: string,
-     *     api_key_prefix: string,
-     *     api_key_created_at: string,
+     *     api_keys: list<array<mixed>>,
      *     mask_pii: bool,
-     *     allow_rota_writes: bool,
-     *     key_lifetime_months: int
+     *     allow_rota_writes: bool
      * }
      */
     private const DEFAULTS = [
-        'api_key_hash' => '',
-        'api_key_prefix' => '',
-        'api_key_created_at' => '',
+        'api_keys' => [],
         // On by default: tool output goes to a language model, not just to the
         // client that holds the key. See Utils\Mask.
         'mask_pii' => true,
         // Off by default. Reading the rota is a low-stakes thing to get wrong;
         // reassigning a helpline shift is not, so an admin has to opt in.
         'allow_rota_writes' => false,
-        'key_lifetime_months' => self::DEFAULT_KEY_LIFETIME_MONTHS,
     ];
 
     /**
      * @return array{
-     *     api_key_hash: string,
-     *     api_key_prefix: string,
-     *     api_key_created_at: string,
+     *     api_keys: list<array<mixed>>,
      *     mask_pii: bool,
-     *     allow_rota_writes: bool,
-     *     key_lifetime_months: int
+     *     allow_rota_writes: bool
      * }
      */
     public function all(): array
     {
-        $stored = get_option(PROMISES_OPTION_KEY, []);
-
-        if (!is_array($stored)) {
-            $stored = [];
-        }
+        $stored = $this->stored();
+        $keys = $stored['api_keys'] ?? [];
 
         return [
-            'api_key_hash' => isset($stored['api_key_hash']) ? (string) $stored['api_key_hash'] : self::DEFAULTS['api_key_hash'],
-            'api_key_prefix' => isset($stored['api_key_prefix']) ? (string) $stored['api_key_prefix'] : self::DEFAULTS['api_key_prefix'],
-            'api_key_created_at' => isset($stored['api_key_created_at']) ? (string) $stored['api_key_created_at'] : self::DEFAULTS['api_key_created_at'],
+            'api_keys' => is_array($keys) ? array_values(array_filter($keys, 'is_array')) : [],
             'mask_pii' => isset($stored['mask_pii']) ? (bool) $stored['mask_pii'] : self::DEFAULTS['mask_pii'],
             'allow_rota_writes' => isset($stored['allow_rota_writes']) ? (bool) $stored['allow_rota_writes'] : self::DEFAULTS['allow_rota_writes'],
-            'key_lifetime_months' => self::lifetimeChoice($stored['key_lifetime_months'] ?? null),
         ];
     }
 
@@ -101,60 +84,21 @@ class Settings implements SingleKeyStorage
      */
     public function save(array $values): bool
     {
-        $merged = array_merge($this->all(), $values);
+        $merged = array_merge($this->all(), array_intersect_key($values, self::DEFAULTS));
 
         return (bool) update_option(PROMISES_OPTION_KEY, $merged);
     }
 
-    public function apiKeyHash(): string
+    // ── KeySetStorage (Warden) ──
+
+    public function keyRecords(): array
     {
-        return $this->all()['api_key_hash'];
+        return $this->all()['api_keys'];
     }
 
-    public function apiKeyPrefix(): string
+    public function storeKeyRecords(array $records): void
     {
-        return $this->all()['api_key_prefix'];
-    }
-
-    public function apiKeyCreatedAt(): string
-    {
-        return $this->all()['api_key_created_at'];
-    }
-
-    public function hasApiKey(): bool
-    {
-        return $this->apiKeyHash() !== '';
-    }
-
-    // ── SingleKeyStorage (Warden) ──
-
-    public function keyHash(): string
-    {
-        return $this->apiKeyHash();
-    }
-
-    public function keyDisplayPrefix(): string
-    {
-        return $this->apiKeyPrefix();
-    }
-
-    public function keyCreatedAt(): string
-    {
-        return $this->apiKeyCreatedAt();
-    }
-
-    public function storeKey(string $hash, string $displayPrefix, string $createdAt): void
-    {
-        $this->save([
-            'api_key_hash' => $hash,
-            'api_key_prefix' => $displayPrefix,
-            'api_key_created_at' => $createdAt,
-        ]);
-    }
-
-    public function clearKey(): void
-    {
-        $this->storeKey('', '', '');
+        $this->save(['api_keys' => $records]);
     }
 
     public function maskPii(): bool
@@ -167,23 +111,73 @@ class Settings implements SingleKeyStorage
         return $this->all()['allow_rota_writes'];
     }
 
-    /** Months the key lives after it is issued; 0 never expires. */
-    public function keyLifetimeMonths(): int
-    {
-        return $this->all()['key_lifetime_months'];
-    }
+    // ── Before 2.5 ──
 
     /**
-     * A stored or posted lifetime, as one of the offered choices; anything
-     * else reads as the default, so a tampered form cannot set "never" by
-     * sending a value the screen does not offer.
+     * Move the single key stored before 2.5 into $keys, once.
+     *
+     * The key keeps working: it is imported with its hash and creation time,
+     * labelled "Original key", with an auto-disable period matching the old
+     * lifetime (three months unless it was changed) counted from now. A key
+     * the old lifetime had already expired — on a site running 2.3, which
+     * enforced it — comes across disabled, so moving to 2.5 does not bring it
+     * back without someone pressing Enable.
+     *
+     * Does nothing when there is no old key, or once the list has keys.
      */
-    public static function lifetimeChoice(mixed $value): int
+    public function migrateLegacyKey(KeySet $keys): void
     {
-        if (is_numeric($value) && in_array((int) $value, self::KEY_LIFETIME_CHOICES, true)) {
-            return (int) $value;
+        $stored = $this->stored();
+        $hash = isset($stored['api_key_hash']) && is_string($stored['api_key_hash']) ? $stored['api_key_hash'] : '';
+
+        if ($hash === '' || !$keys->isEmpty()) {
+            return;
         }
 
-        return self::DEFAULT_KEY_LIFETIME_MONTHS;
+        $months = self::legacyMonths($stored['key_lifetime_months'] ?? null);
+        $createdAt = isset($stored['api_key_created_at']) && is_string($stored['api_key_created_at']) ? $stored['api_key_created_at'] : '';
+
+        $record = $keys->import(
+            $hash,
+            isset($stored['api_key_prefix']) && is_string($stored['api_key_prefix']) ? $stored['api_key_prefix'] : '',
+            $createdAt,
+            self::LEGACY_KEY_LABEL,
+            $months === 0 ? 0 : self::monthsInSeconds($months)
+        );
+
+        // Only a site that was enforcing a lifetime refused the key: the row
+        // has key_lifetime_months only once a version with expiry (2.3) has
+        // saved it. Before that, a key of any age worked, and must keep working.
+        $enforced = array_key_exists('key_lifetime_months', $stored);
+
+        if ($record !== null && $enforced && $months > 0 && self::legacyKeyExpired($createdAt, $months, $keys->now())) {
+            $keys->disable($record->id);
+        }
+    }
+
+    /** @return array<mixed> */
+    private function stored(): array
+    {
+        $stored = get_option(PROMISES_OPTION_KEY, []);
+
+        return is_array($stored) ? $stored : [];
+    }
+
+    /** The lifetime choices before 2.5 were 1, 3, 6 and 12 months, or 0 for never; three by default. */
+    private static function legacyMonths(mixed $value): int
+    {
+        return is_numeric($value) && in_array((int) $value, [1, 3, 6, 12, 0], true) ? (int) $value : 3;
+    }
+
+    private static function monthsInSeconds(int $months): int
+    {
+        return $months === 12 ? 365 * DAY_IN_SECONDS : $months * 30 * DAY_IN_SECONDS;
+    }
+
+    private static function legacyKeyExpired(string $createdAt, int $months, int $now): bool
+    {
+        $created = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $createdAt, new \DateTimeZone('UTC'));
+
+        return $created === false || $now >= $created->modify(sprintf('+%d months', $months))->getTimestamp();
     }
 }

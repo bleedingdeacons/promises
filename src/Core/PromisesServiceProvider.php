@@ -30,7 +30,7 @@ use Promises\Tools\Unity\ListMembersTool;
 use Promises\Tools\Unity\ListPositionsTool;
 use Psr\Container\ContainerInterface;
 use Unity\Core\Interfaces\Container;
-use Warden\SingleKey\SingleKey;
+use Warden\KeySet\KeySet;
 use Unity\Groups\Interfaces\GroupRepository;
 use Unity\Meetings\Interfaces\MeetingRepository;
 use Unity\Members\Interfaces\MemberRepository;
@@ -61,8 +61,8 @@ class PromisesServiceProvider
             return new Settings();
         });
 
-        $container->register(SingleKey::class, static function (ContainerInterface $c): SingleKey {
-            return ApiKey::forSettings($c->get(Settings::class));
+        $container->register(KeySet::class, static function (ContainerInterface $c): KeySet {
+            return ApiKey::keysFor($c->get(Settings::class));
         });
 
         $container->register(Presenter::class, static function (ContainerInterface $c): Presenter {
@@ -80,10 +80,8 @@ class PromisesServiceProvider
         $container->register(McpController::class, static function (ContainerInterface $c): McpController {
             return new McpController(
                 $c->get(Server::class),
-                $c->get(SingleKey::class),
-                $c->get(ToolRegistry::class),
-                null,
-                ApiKey::lifetime($c->get(Settings::class))
+                $c->get(KeySet::class),
+                $c->get(ToolRegistry::class)
             );
         });
     }
