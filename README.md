@@ -126,8 +126,9 @@ key still gets the ordinary `promises_unauthorized`.
 
 The single key of 2.4 and earlier moves into the list on first use as
 "Original key", with a period matching its old lifetime (three months unless
-changed) counted from then; a key the old lifetime had already expired comes
-across disabled. (2.3.0's **Key lifetime** setting is gone.)
+changed) counted from then. A key the old lifetime had already expired on a
+site running 2.3, which enforced it, comes across disabled; on a site that never
+enforced a lifetime, a key of any age keeps working. (2.3.0's **Key lifetime** setting is gone.)
 
 ## Tools
 

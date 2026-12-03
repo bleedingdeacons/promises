@@ -339,6 +339,15 @@ describe('the keys, through Warden', function () {
         expect(ApiKey::keysFor(new Settings())->all()[0]->status(time()))->toBe(KeyRecord::STATUS_DISABLED);
     });
 
+    // Live ran 2.2, which never expired keys: an old key there must keep
+    // working. Only a row 2.3 saved carries key_lifetime_months.
+    it('keeps an old key enabled when the site never enforced a lifetime', function () {
+        storeLegacyPromisesKey('prm_' . str_repeat('ef', 32), '2026-01-01 00:00:00');
+        unset(WpState::$options[PROMISES_OPTION_KEY]['key_lifetime_months']);
+
+        expect(ApiKey::keysFor(new Settings())->all()[0]->isActive(time()))->toBeTrue();
+    });
+
     it('carries a "never" lifetime over as no timer', function () {
         storeLegacyPromisesKey('prm_' . str_repeat('ef', 32), '2026-01-01 00:00:00', 0);
 

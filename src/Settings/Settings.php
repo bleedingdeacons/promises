@@ -119,8 +119,9 @@ class Settings implements KeySetStorage
      * The key keeps working: it is imported with its hash and creation time,
      * labelled "Original key", with an auto-disable period matching the old
      * lifetime (three months unless it was changed) counted from now. A key
-     * the old lifetime had already expired comes across disabled, so moving
-     * to 2.5 does not bring it back without someone pressing Enable.
+     * the old lifetime had already expired — on a site running 2.3, which
+     * enforced it — comes across disabled, so moving to 2.5 does not bring it
+     * back without someone pressing Enable.
      *
      * Does nothing when there is no old key, or once the list has keys.
      */
@@ -144,7 +145,12 @@ class Settings implements KeySetStorage
             $months === 0 ? 0 : self::monthsInSeconds($months)
         );
 
-        if ($record !== null && $months > 0 && self::legacyKeyExpired($createdAt, $months, $keys->now())) {
+        // Only a site that was enforcing a lifetime refused the key: the row
+        // has key_lifetime_months only once a version with expiry (2.3) has
+        // saved it. Before that, a key of any age worked, and must keep working.
+        $enforced = array_key_exists('key_lifetime_months', $stored);
+
+        if ($record !== null && $enforced && $months > 0 && self::legacyKeyExpired($createdAt, $months, $keys->now())) {
             $keys->disable($record->id);
         }
     }
