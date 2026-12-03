@@ -13,6 +13,7 @@ use Promises\Mcp\ToolRegistry;
 use Promises\Settings\Settings;
 use Warden\FailureThrottle;
 use Warden\KeyFormat;
+use Warden\SingleKey\KeyLifetime;
 use Warden\SingleKey\SingleKey;
 use Warden\SingleKey\SingleKeyStorage;
 use WP_Error;
@@ -241,6 +242,81 @@ describe('failure throttle', function () {
 
         expect(has_filter('rest_post_dispatch', [$controller, 'retryAfter']))->not->toBeFalse();
     });
+});
+
+// A key lives three months unless the lifetime is changed on the settings
+// screen.
+describe('key lifetime', function () {
+    beforeEach(function () {
+        $this->lifetimeAt = function (int $offsetSeconds, int $months = 3): McpController {
+            $registry = new ToolRegistry();
+
+            return new McpController(
+                new Server($registry),
+                ApiKey::forSettings(new Settings()),
+                $registry,
+                null,
+                new KeyLifetime($months, static fn (): int => time() + $offsetSeconds)
+            );
+        };
+    });
+
+    it('accepts a key inside its lifetime', function () {
+        $request = authorisedMcpRequest();
+        // The shared key is stamped 2026-08-15; make it newly issued.
+        (new Settings())->save(['api_key_created_at' => gmdate('Y-m-d H:i:s')]);
+
+        expect(($this->lifetimeAt)(80 * DAY_IN_SECONDS)->authenticate($request))->toBeTrue();
+    });
+
+    it('refuses an expired key with 401 and tells its holder why', function () {
+        $request = authorisedMcpRequest();
+        // The shared key's stored creation time is fixed; push the clock
+        // far enough past it that three months have certainly gone.
+        $result = ($this->lifetimeAt)(10 * 365 * DAY_IN_SECONDS)->authenticate($request);
+
+        expect($result)->toBeInstanceOf(WP_Error::class)
+            ->and($result->get_error_code())->toBe('promises_key_expired')
+            ->and($result->get_error_data())->toBe(['status' => 401])
+            ->and($result->get_error_message())->toContain('expired on');
+    });
+
+    it('gives a wrong key the ordinary refusal even after expiry', function () {
+        authorisedMcpRequest();
+
+        $result = ($this->lifetimeAt)(10 * 365 * DAY_IN_SECONDS)->authenticate(
+            new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer prm_' . str_repeat('0', 64)])
+        );
+
+        expect($result->get_error_code())->toBe('promises_unauthorized');
+    });
+
+    it('never expires a key when the lifetime is never', function () {
+        $request = authorisedMcpRequest();
+
+        expect(($this->lifetimeAt)(10 * 365 * DAY_IN_SECONDS, 0)->authenticate($request))->toBeTrue();
+    });
+
+    it('defaults to three months and builds the lifetime from the setting', function () {
+        $settings = new Settings();
+
+        expect($settings->keyLifetimeMonths())->toBe(3)
+            ->and(ApiKey::lifetime($settings)?->months)->toBe(3);
+
+        $settings->save(['key_lifetime_months' => 12]);
+
+        expect(ApiKey::lifetime($settings)?->months)->toBe(12);
+    });
+
+    it('reads anything but an offered lifetime as the default', function (mixed $value, int $months) {
+        expect(Settings::lifetimeChoice($value))->toBe($months);
+    })->with([
+        'one month' => ['1', 1],
+        'never' => ['0', 0],
+        'not offered' => ['7', 3],
+        'junk' => ['forever', 3],
+        'missing' => [null, 3],
+    ]);
 });
 
 describe('the key, through Warden', function () {
