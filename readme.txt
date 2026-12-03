@@ -31,7 +31,8 @@ session to hold open between requests and no handshake to remember.
 * Every tool registered only when the data behind it is actually available, so a
   missing plugin or unbound repository loses tools rather than causing errors
 * Personal email addresses and mobile numbers masked by default
-* One API key, Argon2id-hashed, generated and revoked from the settings screen
+* Several labelled API keys, Argon2id-hashed, each with its own auto-disable
+  timer and Enable / Disable / Revoke on the settings screen
 * Down-level clients speaking older MCP revisions are served unchanged
 
 == Installation ==
@@ -39,7 +40,7 @@ session to hold open between requests and no handshake to remember.
 1. Install and activate Unity, and make sure its repositories are bound
    (tsml-for-unity does this in the Bleeding Deacons suite).
 2. Install and activate Promises.
-3. Go to Promises → Settings and generate an API key. Copy it — it is shown once.
+3. Go to Promises → Settings and add an API key. Copy it — it is shown once.
 4. Point your MCP client at the endpoint shown on that screen and send the key
    as a bearer token.
 

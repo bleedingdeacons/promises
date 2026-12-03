@@ -13,8 +13,8 @@ use Promises\Auth\ApiKey;
 use Promises\Mcp\SiteIdentity;
 use Promises\Settings\Settings;
 use Warden\FailureThrottle;
-use Warden\SingleKey\SingleKey;
-use Warden\SingleKey\SingleKeyAdminSection;
+use Warden\KeySet\KeySet;
+use Warden\KeySet\KeySetAdminSection;
 
 /**
  * Promises → Settings.
@@ -47,13 +47,13 @@ class SettingsPage
     public const KEY_ACTION_PREFIX = 'promises';
 
     private Settings $settings;
-    private SingleKey $key;
-    private ?SingleKeyAdminSection $keySection = null;
+    private KeySet $keys;
+    private ?KeySetAdminSection $keySection = null;
 
-    public function __construct(?Settings $settings = null, ?SingleKey $key = null)
+    public function __construct(?Settings $settings = null, ?KeySet $keys = null)
     {
         $this->settings = $settings ?? new Settings();
-        $this->key = $key ?? ApiKey::forSettings($this->settings);
+        $this->keys = $keys ?? ApiKey::keysFor($this->settings);
     }
 
     public function register(): void
@@ -64,15 +64,16 @@ class SettingsPage
     }
 
     /**
-     * Warden's key panel: which key is live, the new key shown once, and
-     * Generate / Regenerate / Revoke. A new key is held in a per-user
-     * transient just long enough to survive the redirect, and deleted by the
-     * render that shows it; storing it longer would undo hashing it.
+     * Warden's keys panel: every key with its status, time left and
+     * auto-disable period, Enable / Disable / Revoke, and a form to add one.
+     * A new key is held in a per-user transient just long enough to survive
+     * the redirect, and deleted by the render that shows it; storing it
+     * longer would undo hashing it.
      */
-    public function keySection(): SingleKeyAdminSection
+    public function keySection(): KeySetAdminSection
     {
-        return $this->keySection ??= new SingleKeyAdminSection(
-            $this->key,
+        return $this->keySection ??= new KeySetAdminSection(
+            $this->keys,
             self::KEY_ACTION_PREFIX,
             admin_url('admin.php?page=' . self::PAGE_SLUG)
         );
@@ -142,9 +143,12 @@ class SettingsPage
             )) . '</p>';
         }
 
-        echo '<h2>' . esc_html__('API key', 'promises') . '</h2>';
+        echo '<h2>' . esc_html__('API keys', 'promises') . '</h2>';
+        echo '<p>' . esc_html__(
+            'Give each person or machine its own key, so one can be switched off without touching the others. A key disables itself when its period runs out, counted from when it was added or last enabled; press Enable to restart it.',
+            'promises'
+        ) . '</p>';
         $this->keySection()->render($newKey);
-        $this->renderExpiry();
 
         $serverName = SiteIdentity::current()->mcpServerName();
 
@@ -191,84 +195,11 @@ class SettingsPage
         );
         echo '</p></td></tr>';
 
-        echo '<tr><th scope="row"><label for="promises-key-lifetime">' . esc_html__('Key lifetime', 'promises') . '</label></th><td>';
-        echo '<select id="promises-key-lifetime" name="key_lifetime_months">';
-        foreach (Settings::KEY_LIFETIME_CHOICES as $months) {
-            echo '<option value="' . esc_attr((string) $months) . '"' . selected($settings['key_lifetime_months'], $months, false) . '>'
-                . esc_html(self::lifetimeLabel($months)) . '</option>';
-        }
-        echo '</select><p class="description">';
-        echo esc_html__(
-            'How long the API key works after it is generated. Three months unless changed. The change applies to the key already issued too: lengthening it revives an expired key, shortening it may expire the key at once.',
-            'promises'
-        );
-        echo '</p></td></tr>';
-
         echo '</tbody></table>';
         submit_button(__('Save settings', 'promises'));
         echo '</form>';
 
         echo '</div>';
-    }
-
-    /**
-     * When the key expires, under the key panel.
-     */
-    private function renderExpiry(): void
-    {
-        $lifetime = ApiKey::lifetime($this->settings);
-
-        if ($lifetime === null) {
-            echo '<p class="description">' . esc_html__(
-                'An older copy of the Warden library is loaded on this site, so keys do not expire. Update the other suite plugins (Integrity, Sentinel) to enforce the key lifetime.',
-                'promises'
-            ) . '</p>';
-
-            return;
-        }
-
-        if (!$this->key->isIssued()) {
-            return;
-        }
-
-        $createdAt = $this->key->createdAt();
-
-        if (!$lifetime->expires()) {
-            echo '<p>' . esc_html__('This key does not expire.', 'promises') . '</p>';
-        } elseif ($lifetime->hasExpired($createdAt)) {
-            echo '<div class="notice notice-error inline"><p>' . esc_html(sprintf(
-                /* translators: %s: when the key expired (UTC) */
-                __('This key expired on %s UTC. Every request is refused until you generate a new key or lengthen the key lifetime below.', 'promises'),
-                $lifetime->expiresAt($createdAt)
-            )) . '</p></div>';
-        } else {
-            echo '<p>' . esc_html(sprintf(
-                /* translators: %s: when the key expires (UTC) */
-                __('This key expires on %s UTC. Generate a new one before then.', 'promises'),
-                $lifetime->expiresAt($createdAt)
-            )) . '</p>';
-        }
-    }
-
-    private static function lifetimeLabel(int $months): string
-    {
-        if ($months === 0) {
-            return __('Never expires', 'promises');
-        }
-
-        $label = sprintf(
-            /* translators: %d: number of months */
-            _n('%d month', '%d months', $months, 'promises'),
-            $months
-        );
-
-        return $months === Settings::DEFAULT_KEY_LIFETIME_MONTHS
-            ? sprintf(
-                /* translators: %s: e.g. "3 months" */
-                __('%s (default)', 'promises'),
-                $label
-            )
-            : $label;
     }
 
     public function handleSave(): void
@@ -281,9 +212,6 @@ class SettingsPage
         $this->settings->save([
             'mask_pii' => isset($_POST['mask_pii']),
             'allow_rota_writes' => isset($_POST['allow_rota_writes']),
-            'key_lifetime_months' => Settings::lifetimeChoice(
-                isset($_POST['key_lifetime_months']) ? sanitize_text_field(wp_unslash((string) $_POST['key_lifetime_months'])) : ''
-            ),
         ]);
 
         $this->redirectBack();

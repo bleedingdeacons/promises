@@ -11,41 +11,27 @@ if (!defined('ABSPATH')) {
 
 use Promises\Settings\Settings;
 use Warden\KeyFormat;
-use Warden\SingleKey\KeyLifetime;
-use Warden\SingleKey\SingleKey;
+use Warden\KeySet\KeySet;
 
 /**
- * The single API key that guards the MCP endpoint, from the Warden library.
+ * The API keys that guard the MCP endpoint, from the Warden library.
  *
- * Replaces Promises' own ApiKeyManager, whose code Integrity and Sentinel each
- * also carried a copy of. Same shape as before — "prm_" and 64 hex
- * characters, the first 12 shown on screen, Argon2id-hashed into the settings
- * row — so every key issued before Warden still verifies.
- *
- * Deliberately one key, as before: Promises has one consumer shape, an MCP
- * client configured once by the admin who generated it. If that becomes
- * several clients with different reach, this moves to Integrity's shape —
- * a key table over Warden's KeyFormat, KeyHasher and KeyVerifier.
+ * Several keys, one per person or machine, each with a label, its own
+ * auto-disable timer and an on/off switch (Warden 1.3's KeySet). Same key
+ * shape as always — "prm_" and 64 hex characters, the first 12 shown on
+ * screen, Argon2id-hashed into the settings row — so the single key issued
+ * before 2.5, moved into the list by {@see Settings::migrateLegacyKey()},
+ * still verifies.
  */
 final class ApiKey
 {
     public const PREFIX = 'prm_';
 
-    public static function forSettings(Settings $settings): SingleKey
+    public static function keysFor(Settings $settings): KeySet
     {
-        return new SingleKey($settings, new KeyFormat(self::PREFIX));
-    }
+        $keys = new KeySet($settings, new KeyFormat(self::PREFIX));
+        $settings->migrateLegacyKey($keys);
 
-    /**
-     * How long the key lives, from the settings screen; null when the loaded
-     * Warden predates KeyLifetime (1.2), in which case keys do not expire.
-     */
-    public static function lifetime(Settings $settings): ?KeyLifetime
-    {
-        if (!class_exists(KeyLifetime::class)) {
-            return null;
-        }
-
-        return new KeyLifetime($settings->keyLifetimeMonths());
+        return $keys;
     }
 }

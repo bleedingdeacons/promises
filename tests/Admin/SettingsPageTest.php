@@ -78,7 +78,9 @@ it('offers a claude mcp add command with a placeholder until a key is generated'
 
 it('puts a new key into the command once, alongside the panel', function () {
     $page = new SettingsPage();
-    $page->keySection()->handleGenerate();
+    $_POST = ['label' => 'Laptop', 'auto_disable_after' => '2592000'];
+    $page->keySection()->handleAdd();
+    $_POST = [];
 
     $first = renderPromisesSettings($page);
     $second = renderPromisesSettings(new SettingsPage());
@@ -88,5 +90,14 @@ it('puts a new key into the command once, alongside the panel', function () {
     expect(array_unique($m[0]))->toHaveCount(1)
         ->and($first)->toContain('Bearer ' . $m[0][0])
         ->and($second)->not->toContain($m[0][0])
-        ->and($second)->toContain('Bearer &lt;your API key&gt;');
+        ->and($second)->toContain('Bearer &lt;your API key&gt;')
+        ->and($second)->toContain('Laptop');
+});
+
+it('lists the keys with their time left and drops the old lifetime setting', function () {
+    $html = renderPromisesSettings(new SettingsPage());
+
+    expect($html)->toContain('API keys')
+        ->toContain('No keys have been added')
+        ->not->toContain('key_lifetime_months');
 });

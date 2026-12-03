@@ -65,8 +65,8 @@ missing a binding loses the corresponding tools rather than erroring.
 
 ## Installation
 
-Install and activate as usual, then go to **Promises → Settings** and generate
-an API key. Until you do, the endpoint rejects every request.
+Install and activate as usual, then go to **Promises → Settings** and add an
+API key. Until you do, the endpoint rejects every request.
 
 ## Connecting a client
 
@@ -113,13 +113,21 @@ A client behind the same address as someone guessing keys is refused too, so
 a misconfigured client retrying a stale key can lock out its own office until
 the window turns.
 
-**Keys expire** (from 2.3.0, with Warden 1.2's `KeyLifetime`): the key works
-for three months after it is generated, then every request with it gets 401
-`promises_key_expired`, which tells the key's holder to generate a new one.
-**Key lifetime** on Promises → Settings overrides this: 1, 3, 6 or 12 months,
-or never expires. It counts from when the key was generated and applies to the
-key already issued, so lengthening it revives an expired key without changing
-it. The settings screen shows when the current key expires.
+**Several keys, each with its own timer** (from 2.5.0, with Warden 1.3's
+`KeySet`): give each person or machine a labelled key of its own. Each key
+disables itself when its auto-disable period runs out — 1 hour, 8 hours, 1, 7,
+30 (the default), 90 or 365 days, or never — counted from when it was added or
+last enabled, and the settings screen shows the time left and when each key
+was last used. A key that has disabled itself stays off until **Enable** is
+pressed, which restarts the full period; a key can also be disabled by hand,
+and **Revoke** deletes it. A request with a key that is off gets 401
+`promises_key_disabled` or `promises_key_timed_out`, naming the key; a wrong
+key still gets the ordinary `promises_unauthorized`.
+
+The single key of 2.4 and earlier moves into the list on first use as
+"Original key", with a period matching its old lifetime (three months unless
+changed) counted from then; a key the old lifetime had already expired comes
+across disabled. (2.3.0's **Key lifetime** setting is gone.)
 
 ## Tools
 
@@ -181,15 +189,15 @@ promises.php                  bootstrap, kill switch, autoloader
     ├── Mcp/                  JSON-RPC envelope, dispatch, tool registry
     ├── Tools/                one class per tool
     ├── Support/              domain objects → tool output (masking)
-    ├── Auth/                 the API key (Warden's SingleKey, "prm_")
+    ├── Auth/                 the API keys (Warden's KeySet, "prm_")
     ├── Settings/             the single option row
     └── Admin/                Promises → Settings
 ```
 
-The API key comes from the suite's **Warden** library (`bleedingdeacons/warden`,
-shipped in `vendor/`): `Settings` implements Warden's `SingleKeyStorage` over
-the same three fields the key always used, the settings screen's key panel is
-`SingleKeyAdminSection`, and every route's `permission_callback` goes through
+The API keys come from the suite's **Warden** library (`bleedingdeacons/warden`,
+shipped in `vendor/`): `Settings` implements Warden's `KeySetStorage` over its
+`api_keys` field, the settings screen's keys panel is `KeySetAdminSection`,
+and every route's `permission_callback` goes through
 `OncePerRequest` — WordPress calls that callback again from
 `rest_send_allow_header()`, once per handler, so without it each request was
 authenticated three times. Failed checks are counted by `FailureThrottle`

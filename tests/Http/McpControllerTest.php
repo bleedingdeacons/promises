@@ -13,9 +13,9 @@ use Promises\Mcp\ToolRegistry;
 use Promises\Settings\Settings;
 use Warden\FailureThrottle;
 use Warden\KeyFormat;
-use Warden\SingleKey\KeyLifetime;
-use Warden\SingleKey\SingleKey;
-use Warden\SingleKey\SingleKeyStorage;
+use Warden\KeySet\KeyRecord;
+use Warden\KeySet\KeySet;
+use Warden\KeySet\KeySetStorage;
 use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -33,7 +33,7 @@ function mcpController(): McpController
 
     return new McpController(
         new Server($registry),
-        ApiKey::forSettings(new Settings()),
+        ApiKey::keysFor(new Settings()),
         $registry
     );
 }
@@ -44,16 +44,16 @@ function mcpController(): McpController
 function authorisedMcpRequest(string $body = '', string $header = 'authorization'): WP_REST_Request
 {
     static $key = '';
-    static $hash = '';
+    static $records = [];
 
     if ($key === '') {
         $settings = new Settings();
-        $key = ApiKey::forSettings($settings)->generate();
-        $hash = $settings->keyHash();
+        [$key] = ApiKey::keysFor($settings)->issue('Test', 0);
+        $records = $settings->keyRecords();
     } else {
         // Re-seed the option row WpState::reset() just cleared, without
         // paying for another hash.
-        (new Settings())->storeKey($hash, substr($key, 0, 12), '2026-08-15 00:00:00');
+        (new Settings())->storeKeyRecords($records);
     }
 
     $value = $header === 'authorization' ? 'Bearer ' . $key : $key;
@@ -123,7 +123,7 @@ describe('authentication', function () {
     it('checks a key once per request however often WordPress asks', function () {
         $storage = new CountingKeyStorage();
         $registry = new ToolRegistry();
-        $controller = new McpController(new Server($registry), new SingleKey($storage, new KeyFormat('prm_')), $registry);
+        $controller = new McpController(new Server($registry), new KeySet($storage, new KeyFormat('prm_')), $registry);
 
         $request = new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer prm_' . str_repeat('0', 64)]);
         $results = [$controller->authenticate($request), $controller->authenticate($request), $controller->authenticate($request)];
@@ -139,15 +139,9 @@ describe('authentication', function () {
             ->and($controller->authenticate(authorisedMcpRequest()))->toBeTrue();
     });
 
-    it('still accepts a key issued before Warden', function () {
-        // What Promises' own ApiKeyManager stored: same format, same hash
-        // parameters, same three fields.
+    it('still accepts the single key stored before 2.5', function () {
         $legacy = 'prm_' . str_repeat('cd', 32);
-        (new Settings())->save([
-            'api_key_hash' => password_hash($legacy, PASSWORD_ARGON2ID, ['memory_cost' => 65536, 'time_cost' => 4, 'threads' => 1]),
-            'api_key_prefix' => substr($legacy, 0, 12),
-            'api_key_created_at' => '2026-08-15 00:00:00',
-        ]);
+        storeLegacyPromisesKey($legacy, gmdate('Y-m-d H:i:s'));
 
         $request = new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer ' . $legacy]);
 
@@ -163,7 +157,7 @@ describe('failure throttle', function () {
         $_SERVER['REMOTE_ADDR'] = '203.0.113.7';
         $this->throttle = new FailureThrottle(McpController::THROTTLE_NAME, 2);
         $registry = new ToolRegistry();
-        $this->throttled = new McpController(new Server($registry), ApiKey::forSettings(new Settings()), $registry, $this->throttle);
+        $this->throttled = new McpController(new Server($registry), ApiKey::keysFor(new Settings()), $registry, $this->throttle);
         $this->wrong = new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer prm_wrong']);
     });
 
@@ -201,7 +195,7 @@ describe('failure throttle', function () {
     it('does not verify a key from a blocked address', function () {
         $storage = new CountingKeyStorage();
         $registry = new ToolRegistry();
-        $controller = new McpController(new Server($registry), new SingleKey($storage, new KeyFormat('prm_')), $registry, $this->throttle);
+        $controller = new McpController(new Server($registry), new KeySet($storage, new KeyFormat('prm_')), $registry, $this->throttle);
 
         foreach (range(1, 3) as $ignored) {
             $controller->authenticate(new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer prm_' . str_repeat('0', 64)]));
@@ -244,140 +238,152 @@ describe('failure throttle', function () {
     });
 });
 
-// A key lives three months unless the lifetime is changed on the settings
-// screen.
-describe('key lifetime', function () {
+// Each key has its own switch and its own auto-disable timer.
+describe('per-key switches', function () {
     beforeEach(function () {
-        $this->lifetimeAt = function (int $offsetSeconds, int $months = 3): McpController {
-            $registry = new ToolRegistry();
-
-            return new McpController(
-                new Server($registry),
-                ApiKey::forSettings(new Settings()),
-                $registry,
-                null,
-                new KeyLifetime($months, static fn (): int => time() + $offsetSeconds)
-            );
-        };
+        $this->now = time();
+        $this->keys = new KeySet(new Settings(), new KeyFormat('prm_'), clock: fn (): int => $this->now);
+        $registry = new ToolRegistry();
+        $this->controller = new McpController(new Server($registry), $this->keys, $registry);
+        $this->request = fn (string $key): WP_REST_Request => new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer ' . $key]);
     });
 
-    it('accepts a key inside its lifetime', function () {
-        $request = authorisedMcpRequest();
-        // The shared key is stamped 2026-08-15; make it newly issued.
-        (new Settings())->save(['api_key_created_at' => gmdate('Y-m-d H:i:s')]);
+    it('refuses a disabled key with 401 and says so, leaving the others working', function () {
+        [$laptop, $record] = $this->keys->issue('Laptop', 0);
+        [$desktop] = $this->keys->issue('Desktop', 0);
+        $this->keys->disable($record->id);
 
-        expect(($this->lifetimeAt)(80 * DAY_IN_SECONDS)->authenticate($request))->toBeTrue();
-    });
-
-    it('refuses an expired key with 401 and tells its holder why', function () {
-        $request = authorisedMcpRequest();
-        // The shared key's stored creation time is fixed; push the clock
-        // far enough past it that three months have certainly gone.
-        $result = ($this->lifetimeAt)(10 * 365 * DAY_IN_SECONDS)->authenticate($request);
+        $result = $this->controller->authenticate(($this->request)($laptop));
 
         expect($result)->toBeInstanceOf(WP_Error::class)
-            ->and($result->get_error_code())->toBe('promises_key_expired')
+            ->and($result->get_error_code())->toBe('promises_key_disabled')
             ->and($result->get_error_data())->toBe(['status' => 401])
-            ->and($result->get_error_message())->toContain('expired on');
+            ->and($result->get_error_message())->toContain('"Laptop"')
+            ->and($this->controller->authenticate(($this->request)($desktop)))->toBeTrue();
     });
 
-    it('gives a wrong key the ordinary refusal even after expiry', function () {
-        authorisedMcpRequest();
+    it('refuses a key whose timer ran out, and says Enable restarts it', function () {
+        [$key] = $this->keys->issue('Short', HOUR_IN_SECONDS);
+        $this->now += HOUR_IN_SECONDS;
 
-        $result = ($this->lifetimeAt)(10 * 365 * DAY_IN_SECONDS)->authenticate(
-            new WP_REST_Request([], '/promises/v1/mcp', ['authorization' => 'Bearer prm_' . str_repeat('0', 64)])
-        );
+        $result = $this->controller->authenticate(($this->request)($key));
+
+        expect($result->get_error_code())->toBe('promises_key_timed_out')
+            ->and($result->get_error_message())->toContain('Press Enable');
+    });
+
+    it('accepts the key again once enabled, for a full period', function () {
+        [$key, $record] = $this->keys->issue('Short', HOUR_IN_SECONDS);
+        $this->now += 2 * HOUR_IN_SECONDS;
+        $this->keys->enable($record->id);
+        $this->now += HOUR_IN_SECONDS - 1;
+
+        expect($this->controller->authenticate(($this->request)($key)))->toBeTrue();
+    });
+
+    it('gives a wrong key the ordinary refusal', function () {
+        [, $record] = $this->keys->issue('Laptop', 0);
+        $this->keys->disable($record->id);
+
+        $result = $this->controller->authenticate(($this->request)('prm_' . str_repeat('0', 64)));
 
         expect($result->get_error_code())->toBe('promises_unauthorized');
     });
 
-    it('never expires a key when the lifetime is never', function () {
-        $request = authorisedMcpRequest();
+    it('notes when a key was last used', function () {
+        [$key, $record] = $this->keys->issue('Laptop', 0);
 
-        expect(($this->lifetimeAt)(10 * 365 * DAY_IN_SECONDS, 0)->authenticate($request))->toBeTrue();
+        $this->controller->authenticate(($this->request)($key));
+
+        expect($this->keys->get($record->id)?->lastUsedAt)->not->toBe('');
     });
-
-    it('defaults to three months and builds the lifetime from the setting', function () {
-        $settings = new Settings();
-
-        expect($settings->keyLifetimeMonths())->toBe(3)
-            ->and(ApiKey::lifetime($settings)?->months)->toBe(3);
-
-        $settings->save(['key_lifetime_months' => 12]);
-
-        expect(ApiKey::lifetime($settings)?->months)->toBe(12);
-    });
-
-    it('reads anything but an offered lifetime as the default', function (mixed $value, int $months) {
-        expect(Settings::lifetimeChoice($value))->toBe($months);
-    })->with([
-        'one month' => ['1', 1],
-        'never' => ['0', 0],
-        'not offered' => ['7', 3],
-        'junk' => ['forever', 3],
-        'missing' => [null, 3],
-    ]);
 });
 
-describe('the key, through Warden', function () {
-    it('keeps the key in the same three fields of the settings row', function () {
-        $settings = new Settings();
-        $key = ApiKey::forSettings($settings)->generate();
-
-        expect($key)->toMatch('/\Aprm_[0-9a-f]{64}\z/')
-            ->and($settings->apiKeyHash())->toStartWith('$argon2id$')
-            ->and($settings->apiKeyPrefix())->toBe(substr($key, 0, 12))
-            ->and($settings->hasApiKey())->toBeTrue();
-    });
-
-    it('clears all three on revoke and leaves the switches alone', function () {
+describe('the keys, through Warden', function () {
+    it('keeps only hashes in the settings row, and leaves the switches alone', function () {
         $settings = new Settings();
         $settings->save(['allow_rota_writes' => true]);
-        $key = ApiKey::forSettings($settings);
-        $key->generate();
-        $key->revoke();
+        [$key, $record] = ApiKey::keysFor($settings)->issue('Laptop', 0);
 
-        expect($settings->hasApiKey())->toBeFalse()
-            ->and($settings->apiKeyPrefix())->toBe('')
-            ->and($settings->apiKeyCreatedAt())->toBe('')
+        expect($key)->toMatch('/\Aprm_[0-9a-f]{64}\z/')
+            ->and(json_encode(WpState::$options[PROMISES_OPTION_KEY]))->not->toContain(substr($key, 12))
+            ->and($settings->keyRecords()[0]['hash'])->toStartWith('$argon2id$')
             ->and($settings->allowRotaWrites())->toBeTrue();
+
+        ApiKey::keysFor($settings)->revoke($record->id);
+
+        expect($settings->keyRecords())->toBe([])
+            ->and($settings->allowRotaWrites())->toBeTrue();
+    });
+
+    it('moves the key stored before 2.5 into the list once, with a fresh timer', function () {
+        $legacy = 'prm_' . str_repeat('ef', 32);
+        storeLegacyPromisesKey($legacy, gmdate('Y-m-d H:i:s', time() - DAY_IN_SECONDS));
+
+        $keys = ApiKey::keysFor(new Settings());
+        ApiKey::keysFor(new Settings());
+        $record = $keys->all()[0];
+
+        expect($keys->all())->toHaveCount(1)
+            ->and($record->label)->toBe(Settings::LEGACY_KEY_LABEL)
+            ->and($record->autoDisableAfter)->toBe(90 * DAY_IN_SECONDS)
+            ->and($record->isActive(time()))->toBeTrue()
+            ->and((new Settings())->allowRotaWrites())->toBeTrue()
+            ->and(WpState::$options[PROMISES_OPTION_KEY])->not->toHaveKey('api_key_hash')
+            ->and(WpState::$options[PROMISES_OPTION_KEY])->not->toHaveKey('key_lifetime_months');
+    });
+
+    it('brings over a key the old lifetime had expired, disabled', function () {
+        storeLegacyPromisesKey('prm_' . str_repeat('ef', 32), '2026-01-01 00:00:00');
+
+        expect(ApiKey::keysFor(new Settings())->all()[0]->status(time()))->toBe(KeyRecord::STATUS_DISABLED);
+    });
+
+    it('carries a "never" lifetime over as no timer', function () {
+        storeLegacyPromisesKey('prm_' . str_repeat('ef', 32), '2026-01-01 00:00:00', 0);
+
+        $record = ApiKey::keysFor(new Settings())->all()[0];
+
+        expect($record->autoDisableAfter)->toBe(0)
+            ->and($record->isActive(time()))->toBeTrue();
     });
 });
 
 /**
- * Key storage that counts reads of the hash — one per check of a key-shaped
- * string — and holds no key, so every check fails.
+ * The single key Promises stored before 2.5, in the fields it used, with the
+ * rota switch on so the migration can be seen to keep it.
  */
-class CountingKeyStorage implements SingleKeyStorage
+function storeLegacyPromisesKey(string $key, string $createdAt, int $months = 3): void
+{
+    WpState::$options[PROMISES_OPTION_KEY] = [
+        'api_key_hash' => password_hash($key, PASSWORD_ARGON2ID, ['memory_cost' => 65536, 'time_cost' => 4, 'threads' => 1]),
+        'api_key_prefix' => substr($key, 0, 12),
+        'api_key_created_at' => $createdAt,
+        'key_lifetime_months' => $months,
+        'mask_pii' => true,
+        'allow_rota_writes' => true,
+    ];
+}
+
+/**
+ * Key storage that counts reads of the records — one per check of a
+ * key-shaped string — and holds no keys, so every check fails.
+ */
+class CountingKeyStorage implements KeySetStorage
 {
     public int $reads = 0;
 
-    public function keyHash(): string
+    public function keyRecords(): array
     {
         $this->reads++;
 
-        return '';
+        return [];
     }
 
-    public function keyDisplayPrefix(): string
-    {
-        return '';
-    }
-
-    public function keyCreatedAt(): string
-    {
-        return '';
-    }
-
-    public function storeKey(string $hash, string $displayPrefix, string $createdAt): void
-    {
-    }
-
-    public function clearKey(): void
+    public function storeKeyRecords(array $records): void
     {
     }
 }
-
 describe('handle', function () {
     it('dispatches a request and answers with HTTP 200', function () {
         $body = json_encode(['jsonrpc' => '2.0', 'id' => 7, 'method' => 'ping']);

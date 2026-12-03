@@ -16,8 +16,8 @@ use Promises\Mcp\ToolRegistry;
 use Warden\FailureThrottle;
 use Warden\OncePerRequest;
 use Warden\PresentedKey;
-use Warden\SingleKey\KeyLifetime;
-use Warden\SingleKey\SingleKey;
+use Warden\KeySet\KeyRecord;
+use Warden\KeySet\KeySet;
 use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -68,10 +68,9 @@ class McpController
 
     public function __construct(
         private Server $server,
-        private SingleKey $key,
+        private KeySet $keys,
         private ToolRegistry $tools,
-        ?FailureThrottle $throttle = null,
-        private ?KeyLifetime $lifetime = null
+        ?FailureThrottle $throttle = null
     ) {
         $this->permission = new OncePerRequest(fn (WP_REST_Request $request): bool|WP_Error => $this->judge($request));
 
@@ -255,25 +254,35 @@ class McpController
 
         $presented = PresentedKey::fromRequest($request);
 
-        if ($this->key->verify($presented)) {
-            $lifetime = $this->lifetime;
-            $createdAt = $this->key->createdAt();
+        $record = $this->keys->verify($presented);
 
-            if ($lifetime === null || !$lifetime->hasExpired($createdAt)) {
+        if ($record !== null) {
+            $status = $record->status($this->keys->now());
+
+            if ($status === KeyRecord::STATUS_ACTIVE) {
+                $this->keys->touch($record);
+
                 return true;
             }
 
-            // Checked after verifying, so an expired key costs the same as a
-            // live one and only its holder learns that it expired. The holder
-            // is told, because "generate a new key" is the whole fix.
-            $this->fail($request, $ip, 'key expired');
+            // Checked after verifying, so a key that is off costs the same as
+            // one that is on, and only its holder learns that it is off. The
+            // holder is told, because "press Enable" is the whole fix.
+            $timedOut = $status === KeyRecord::STATUS_TIMED_OUT;
+            $this->fail($request, $ip, $timedOut ? 'key disabled automatically' : 'key disabled', $record);
 
             return new WP_Error(
-                'promises_key_expired',
-                sprintf(
-                    'This API key expired on %s UTC. Generate a new one on Promises → Settings, or lengthen the key lifetime there.',
-                    $lifetime->expiresAt($createdAt)
-                ),
+                $timedOut ? 'promises_key_timed_out' : 'promises_key_disabled',
+                $timedOut
+                    ? sprintf(
+                        'This API key ("%s") disabled itself at %s UTC, when its auto-disable period ran out. Press Enable for it on Promises → Settings to restart its timer.',
+                        $record->label,
+                        $record->disablesAt
+                    )
+                    : sprintf(
+                        'This API key ("%s") is disabled. Enable it on Promises → Settings.',
+                        $record->label
+                    ),
                 ['status' => 401]
             );
         }
@@ -297,13 +306,18 @@ class McpController
      * The block is logged once, on the failure that starts it; the refusals
      * after it are not logged at all.
      */
-    private function fail(WP_REST_Request $request, string $ip, string $reason): void
+    private function fail(WP_REST_Request $request, string $ip, string $reason, ?KeyRecord $key = null): void
     {
         $context = [
             'reason' => $reason,
             'route' => $request->get_route(),
             'ip' => $ip !== '' ? $ip : 'unknown',
         ];
+
+        if ($key !== null) {
+            $context['key'] = $key->displayPrefix;
+            $context['key_label'] = $key->label;
+        }
 
         self::logWarning('MCP request rejected', $context);
 
