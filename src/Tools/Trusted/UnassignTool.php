@@ -9,7 +9,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-use Promises\Logger\HasLogger;
+use Unity\Logger\HasLogger;
 use Promises\Mcp\ToolException;
 use Promises\Support\RotaPresenter;
 use Promises\Tools\BaseTool;
