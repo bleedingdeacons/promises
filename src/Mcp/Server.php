@@ -9,7 +9,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-use Promises\Logger\HasLogger;
+use Unity\Logger\HasLogger;
 
 /**
  * The MCP server: turns one decoded JSON-RPC request into one response.
