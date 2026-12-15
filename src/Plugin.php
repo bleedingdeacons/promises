@@ -10,7 +10,7 @@ if (!defined('ABSPATH')) {
 }
 
 use Promises\Http\McpController;
-use Unity\Logger\HasLogger;
+use Promises\Logger\HasLogger;
 use Unity\Core\Interfaces\Container;
 
 /**
