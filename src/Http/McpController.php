@@ -9,7 +9,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-use Promises\Logger\HasLogger;
+use Scribe\HasLogger;
 use Promises\Mcp\JsonRpc;
 use Promises\Mcp\Server;
 use Promises\Mcp\ToolRegistry;

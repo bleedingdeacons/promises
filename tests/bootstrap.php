@@ -39,13 +39,19 @@ if (!defined('ABSPATH')) {
 }
 
 // The stub layer. 'rest' brings WP_REST_Request / WP_REST_Response, which the
-// transport test drives directly; 'sentinel' defines wp_log() so HasLogger
-// resolves a channel instead of no-opping, which is what lets the auth test
-// assert that a rejection is recorded.
+// transport test drives directly.
 //
 // 'acf' is deliberately absent: nothing in Promises touches ACF. It reads
 // Unity's interfaces, and whether those are ACF-backed is Unity's business.
-Bootstrap::load(['wordpress', 'rest', 'sentinel']);
+Bootstrap::load(['wordpress', 'rest']);
+
+// What the code under test logs is kept in WpState::$logs, as [channel, level,
+// message, context], and emptied before each test.
+\Scribe\LoggerRegistry::bind(new \Scribe\CallbackProvider(
+    static function (string $channel, string $level, string $message, array $context): void {
+        \BleedingDeacons\WpMocks\WpState::$logs[] = [$channel, $level, $message, $context];
+    }
+));
 
 // The constants promises.php would normally define. Set here because the
 // plugin's main file is never included by the suite — it calls
