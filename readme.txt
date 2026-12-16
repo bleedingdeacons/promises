@@ -5,7 +5,7 @@ Requires at least: 6.1
 Tested up to: 7.1.1
 Stable tag: 2.6.3
 Build date: 2026/12/16 00:34:23
-Requires PHP: 8.6
+Requires PHP: 8.5
 License: MIT (Modified)
 
 A Model Context Protocol server for Unity, exposing members, groups, meetings, positions and the Trusted responder rota as MCP tools.

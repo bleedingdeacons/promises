@@ -6,7 +6,7 @@
  * Version: 2.6.3
  * Build date: 2026/08/15
  * Requires at least: 6.1
- * Requires PHP: 8.6
+ * Requires PHP: 8.5
  * Requires Plugins: unity
  * GitHub Plugin URI: https://github.com/bleedingdeacons/promises
  * GitHub Branch: main
