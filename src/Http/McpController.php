@@ -43,7 +43,7 @@ class McpController
 {
     use HasLogger;
 
-    public const NAMESPACE = 'promises/v1';
+    public const REST_NAMESPACE = 'promises/v1';
 
     /** Names this endpoint's buckets in Warden's failure throttle. */
     public const THROTTLE_NAME = 'promises_mcp';
@@ -83,7 +83,7 @@ class McpController
 
     public function registerRoutes(): void
     {
-        register_rest_route(self::NAMESPACE, '/mcp', [
+        register_rest_route(self::REST_NAMESPACE, '/mcp', [
             [
                 'methods' => WpRest::CREATABLE,
                 'callback' => [$this, 'handle'],
@@ -99,7 +99,7 @@ class McpController
             ],
         ]);
 
-        register_rest_route(self::NAMESPACE, '/health', [
+        register_rest_route(self::REST_NAMESPACE, '/health', [
             'methods' => WpRest::READABLE,
             'callback' => [$this, 'health'],
             'permission_callback' => [$this, 'authenticate'],
@@ -145,7 +145,7 @@ class McpController
 
     private function isOwnRoute(WP_REST_Request $request): bool
     {
-        return str_starts_with(ltrim($request->get_route(), '/'), self::NAMESPACE . '/');
+        return str_starts_with(ltrim($request->get_route(), '/'), self::REST_NAMESPACE . '/');
     }
 
     /**
@@ -219,7 +219,7 @@ class McpController
             return $response;
         }
 
-        if ($request->get_route() === '/' . self::NAMESPACE . '/mcp') {
+        if ($request->get_route() === '/' . self::REST_NAMESPACE . '/mcp') {
             // Third argument defaults to replacing, which is what is wanted:
             // WordPress has already written its own value by this point.
             $response->header('Allow', 'POST');
